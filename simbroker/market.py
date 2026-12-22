@@ -1,0 +1,257 @@
+"""Echte Kurse von Yahoo Finance laden und als ausgerichtete Matrizen bereitstellen."""
+import json
+import logging
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import numpy as np
+
+log = logging.getLogger("market")
+TZ = ZoneInfo("Europe/Berlin")
+HOSTS = ["https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"]
+UA = "Mozilla/5.0 (compatible; sim-broker/1.0)"
+HOUR = 3600
+DELAY = 16 * 60  # Xetra-Kurse kommen rund 15 Minuten verzögert
+MAX_HOURLY_DAYS = 725  # Yahoo liefert Stundenkurse höchstens 730 Tage zurück
+
+
+def local(ts):
+    return datetime.fromtimestamp(ts, TZ)
+
+
+def day_of(ts):
+    return local(ts).toordinal()
+
+
+def at(day, hour, minute=0):
+    d = date.fromordinal(day)
+    return int(datetime(d.year, d.month, d.day, hour, minute, tzinfo=TZ).timestamp())
+
+
+def bar_done(ts, now):
+    """Eine Stundenkerze ist fertig, wenn ihr Ende samt Verzögerung vorbei ist."""
+    return now >= min(ts + HOUR, at(day_of(ts), 17, 35)) + DELAY
+
+
+def day_done(day, now):
+    return now >= at(day, 17, 35) + DELAY
+
+
+def market_open(now):
+    d = local(now)
+    return d.weekday() < 5 and at(d.toordinal(), 9) <= now < at(d.toordinal(), 17, 35)
+
+
+class Refused(Exception):
+    """Der Kursdienst weist diesen Anschluss gerade komplett ab; weitere Abrufe wären zwecklos."""
+
+
+class Yahoo:
+    def __init__(self, pause=0.6):
+        self.pause = pause
+        self.last = 0.0
+
+    def chart(self, sym, interval, days):
+        """Liefert (Kerzen, Dividenden, Splits, letzter Kurs, Währung)."""
+        now = int(time.time())
+        qs = urllib.parse.urlencode({"interval": interval, "period1": now - days * 86400,
+                                     "period2": now + 86400, "events": "div,splits"})
+        err, limited = None, 0
+        for attempt in range(4):
+            time.sleep(max(0, self.last + self.pause - time.time()))
+            self.last = time.time()
+            url = f"{HOSTS[attempt % 2]}/v8/finance/chart/{urllib.parse.quote(sym)}?{qs}"
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return parse_chart(json.load(r))
+            except urllib.error.HTTPError as e:
+                err = e
+                if e.code in (400, 404, 422):
+                    break
+                if e.code == 429:
+                    limited += 1
+                    if limited == 3:
+                        raise Refused("Yahoo Finance nimmt gerade keine Abrufe von diesem Anschluss an (429)")
+                    time.sleep(5 * limited)
+                else:
+                    time.sleep(1)
+            except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+                err = e
+                time.sleep(1)
+        raise RuntimeError(f"{sym}: {err}")
+
+
+def parse_chart(doc):
+    res = doc["chart"]["result"][0]
+    q = res["indicators"]["quote"][0]
+    adj = (res["indicators"].get("adjclose") or [{}])[0].get("adjclose")
+    bars = []
+    for i, ts in enumerate(res.get("timestamp") or []):
+        o, h, l, c = (q[k][i] for k in ("open", "high", "low", "close"))
+        if None in (o, h, l, c) or min(o, h, l, c) <= 0:
+            continue
+        a = adj[i] if adj and adj[i] else c
+        bars.append((ts, o, h, l, c, a / c))
+    ev = res.get("events") or {}
+    divs = [(day_of(int(d["date"])), float(d["amount"])) for d in (ev.get("dividends") or {}).values()]
+    splits = [(day_of(int(s["date"])), s["numerator"] / s["denominator"])
+              for s in (ev.get("splits") or {}).values() if s.get("denominator")]
+    meta = res.get("meta") or {}
+    px = meta.get("regularMarketPrice")
+    quote = (float(px), int(meta.get("regularMarketTime") or 0)) if px else None
+    return bars, divs, splits, quote, meta.get("currency")
+
+
+class Feed:
+    """Hält die Kursdatenbank aktuell."""
+
+    def __init__(self, store, client=None):
+        self.s = store
+        self.y = client or Yahoo()
+        self.quotes = {k: tuple(v) for k, v in store.get("quotes", {}).items()}
+        self.errors = {}
+
+    def _events(self, sym, divs, splits):
+        first = not self.s.q("SELECT 1 FROM bars_h WHERE sym=? LIMIT 1", (sym,))
+        self.s.many("INSERT OR REPLACE INTO divs VALUES(?,?,?)", [(sym, d, a) for d, a in divs])
+        fresh = [(sym, d, r, 0) for d, r in splits
+                 if not first and not self.s.q("SELECT 1 FROM splits WHERE sym=? AND day=?", (sym, d))]
+        if first:
+            self.s.many("INSERT OR IGNORE INTO splits VALUES(?,?,?,1)", [(sym, d, r) for d, r in splits])
+        return fresh
+
+    def _hourly(self, sym, days):
+        bars, divs, splits, quote, cur = self.y.chart(sym, "1h", days)
+        if cur and cur != "EUR":
+            raise RuntimeError(f"{sym}: notiert in {cur}, nicht in Euro")
+        fresh = self._events(sym, divs, splits)
+        merged = {}
+        for ts, o, h, l, c, _ in bars:
+            t = ts - ts % HOUR
+            if t in merged:
+                p = merged[t]
+                merged[t] = (p[0], max(p[1], h), min(p[2], l), c)
+            else:
+                merged[t] = (o, h, l, c)
+        self.s.many("INSERT OR REPLACE INTO bars_h VALUES(?,?,?,?,?,?)",
+                    [(sym, t, *v) for t, v in merged.items() if 9 <= local(t).hour < 18])
+        if quote:
+            self.quotes[sym] = quote
+        return fresh
+
+    def _daily(self, sym):
+        bars, divs, splits, _, _ = self.y.chart(sym, "1d", 5 * 365)
+        with self.s.tx():
+            self.s.q("DELETE FROM bars_d WHERE sym=?", (sym,))
+            self.s.many("INSERT OR REPLACE INTO bars_d VALUES(?,?,?,?,?)",
+                        [(sym, day_of(ts), h * f, l * f, c * f) for ts, o, h, l, c, f in bars])
+            self.s.many("INSERT OR REPLACE INTO divs VALUES(?,?,?)", [(sym, d, a) for d, a in divs])
+
+    def refresh(self, syms, daily=False, progress=lambda i, n, s: None):
+        """Stundenkurse nachladen; daily=True holt auch die Tageshistorie neu."""
+        now = time.time()
+        for i, sym in enumerate(syms):
+            progress(i, len(syms), sym)
+            try:
+                last = self.s.q("SELECT MAX(ts) FROM bars_h WHERE sym=?", (sym,))[0][0]
+                days = MAX_HOURLY_DAYS if last is None else min(MAX_HOURLY_DAYS, int((now - last) / 86400) + 4)
+                fresh = self._hourly(sym, days)
+                if fresh:  # Yahoo hat die Historie rückwirkend angepasst: komplett neu laden
+                    self._hourly(sym, MAX_HOURLY_DAYS)
+                    self.s.many("INSERT OR REPLACE INTO splits VALUES(?,?,?,?)", fresh)
+                if daily or last is None or fresh:
+                    self._daily(sym)
+                self.errors.pop(sym, None)
+            except Refused:
+                raise
+            except Exception as e:  # ein defekter Ticker darf die anderen nicht aufhalten
+                log.warning("Kursabruf: %s", e)
+                self.errors[sym] = str(e)
+        self.s.set("quotes", self.quotes)
+
+
+def _ffill(a):
+    idx = np.where(np.isnan(a), 0, np.arange(len(a))[:, None])
+    np.maximum.accumulate(idx, axis=0, out=idx)
+    return np.take_along_axis(a, idx, axis=0)
+
+
+class Market:
+    """Fertige Kerzen als Matrizen [Zeit, Wert]. Enthält nie eine laufende Kerze."""
+
+    def __init__(self, syms, kinds, ts, O, H, L, C, days, dH, dL, dC, divs=None):
+        self.syms, self.kinds = list(syms), np.array(kinds)
+        self.ts, self.days = np.asarray(ts, np.int64), np.asarray(days, np.int64)
+        self.valid = ~np.isnan(C)
+        self.C = _ffill(C)
+        self.O = np.where(self.valid, O, self.C)
+        self.H, self.L = np.where(self.valid, H, self.C), np.where(self.valid, L, self.C)
+        self.dC, self.dH, self.dL = _ffill(dC), _ffill(dH), _ffill(dL)
+        self.bar_day = np.array([day_of(int(t)) for t in self.ts], np.int64)
+        self.divs = divs or {}
+        self.col = {s: i for i, s in enumerate(self.syms)}
+        self.cache = {}
+
+    @classmethod
+    def load(cls, store, info, now):
+        rows, drows = {}, {}
+        for sym in info:
+            r = [x for x in store.q("SELECT ts,o,h,l,c FROM bars_h WHERE sym=? ORDER BY ts", (sym,))]
+            while r and not bar_done(r[-1][0], now):
+                r.pop()
+            if len(r) < 50:
+                continue
+            a = np.array(r, float)
+            rows[sym] = a[_plausible(a[:, 4])]
+            drows[sym] = np.array([x for x in store.q(
+                "SELECT day,h,l,c FROM bars_d WHERE sym=? ORDER BY day", (sym,)) if day_done(x[0], now)], float).reshape(-1, 4)
+        if not rows:
+            return None
+        syms = list(rows)
+        ts = np.unique(np.concatenate([a[:, 0] for a in rows.values()])).astype(np.int64)
+        bar_day = np.array([day_of(int(t)) for t in ts])
+        days = np.unique(np.concatenate([a[:, 0] for a in drows.values()] +
+                                        [[d for d in np.unique(bar_day) if day_done(int(d), now)]])).astype(np.int64)
+        O, H, L, C = (np.full((len(ts), len(syms)), np.nan) for _ in range(4))
+        dH, dL, dC = (np.full((len(days), len(syms)), np.nan) for _ in range(3))
+        for j, s in enumerate(syms):
+            a = rows[s]
+            i = np.searchsorted(ts, a[:, 0])
+            O[i, j], H[i, j], L[i, j], C[i, j] = a[:, 1], a[:, 2], a[:, 3], a[:, 4]
+            # Tage ohne offizielle Tageskerze aus den Stundenkerzen bilden
+            hd = bar_day[i]
+            for d in np.setdiff1d(np.unique(hd[-60:]), drows[s][:, 0]):
+                k = np.searchsorted(days, d)
+                if k < len(days) and days[k] == d:
+                    m = hd == d
+                    dH[k, j], dL[k, j], dC[k, j] = a[m, 2].max(), a[m, 3].min(), a[m, 4][-1]
+            if len(drows[s]):
+                i = np.searchsorted(days, drows[s][:, 0])
+                dH[i, j], dL[i, j], dC[i, j] = drows[s][:, 1], drows[s][:, 2], drows[s][:, 3]
+        col = {s: j for j, s in enumerate(syms)}
+        divs = {}
+        for sym, d, amt in store.q("SELECT sym,day,amt FROM divs"):
+            if sym in col:
+                divs.setdefault(d, []).append((col[sym], amt))
+        return cls(syms, [info[s][1] for s in syms], ts, O, H, L, C, days, dH, dL, dC, divs)
+
+    def pool(self, name):
+        if name == "aktien":
+            return self.kinds == "stock"
+        if name == "etf":
+            return self.kinds == "etf"
+        return self.kinds != "safe"
+
+
+def _plausible(c):
+    """Einzelne Fehlkurse verwerfen, die sofort wieder zurückspringen."""
+    ok = np.ones(len(c), bool)
+    r = np.abs(np.log(c[1:] / c[:-1]))
+    ok[1:-1] = ~((r[:-1] > 0.22) & (r[1:] > 0.22) & (np.abs(np.log(c[2:] / c[:-2])) < 0.12))
+    ok[-1] = r[-1] < 0.45
+    return ok

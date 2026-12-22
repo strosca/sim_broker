@@ -1,0 +1,259 @@
+import json
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+from fake import FakeYahoo
+
+from simbroker.engine import Book, Exchange
+from simbroker.market import Market, Refused, Yahoo, at, day_of, parse_chart
+from simbroker.service import Service
+from simbroker.strategies import Signal, Variant
+from simbroker.universe import BUDGETS
+from simbroker.web import serve
+
+NOW = at(day_of(1766000000), 20)  # Mittwoch, 17.12.2025 abends
+
+
+def small(price_o, price_c, W, lev=1, budgets=(1000.0,), fee=1.0, spread=0, rate=0.0, divs=None):
+    """Winzige Welt mit einem Wert und einem Stunden-Bot."""
+    c, o = np.array(price_c, float)[:, None], np.array(price_o, float)[:, None]
+    ts = [at(739000, 9 + i) for i in range(len(c))]
+    m = Market(["X"], ["stock"], ts, o, np.fmax(o, c), np.fmin(o, c), c, [738999], c[:1], c[:1], c[:1], divs)
+    v = Variant("hema", dict(kurz=5, lang=20, puffer=0, top=1, pool="alle"), lev)
+    W = np.array(W, float)[:, None]
+    sig = {v.vid: Signal(W, np.ones(len(W), bool), W[-1], [""])}
+    b = Book(1, len(budgets), 1, budgets)
+    return Exchange(m, [v], sig, b, [spread], fee, rate), b
+
+
+class YahooTest(unittest.TestCase):
+    def test_parse(self):
+        doc = {"chart": {"result": [{"meta": {"currency": "EUR", "regularMarketPrice": 11, "regularMarketTime": 5},
+               "timestamp": [NOW, NOW + 3600, NOW + 7200],
+               "events": {"splits": {"1": {"date": NOW, "numerator": 4, "denominator": 1}}, "dividends": {"1": {"date": NOW, "amount": 0.5}}},
+               "indicators": {"quote": [{"open": [10, None, 11], "high": [10, None, 11], "low": [10, None, 11], "close": [10, None, 11]}]}}]}}
+        bars, divs, splits, quote, cur = parse_chart(doc)
+        self.assertEqual(len(bars), 2)
+        self.assertEqual((divs[0][1], splits[0][1], quote, cur), (0.5, 4.0, (11.0, 5), "EUR"))
+
+    def test_refusal_stops_early(self):
+        calls = []
+
+        def deny(*a, **k):
+            calls.append(1)
+            raise urllib.error.HTTPError("", 429, "", {}, None)
+        with mock.patch("urllib.request.urlopen", deny), mock.patch("time.sleep"):
+            with self.assertRaises(Refused):
+                Yahoo().chart("SAP.DE", "1h", 5)
+        self.assertEqual(len(calls), 3)
+
+
+class ExchangeTest(unittest.TestCase):
+    def test_signal_trades_at_next_open(self):
+        ex, b = small([100, 110, 120], [105, 115, 125], [1, 1, 0])
+        self.assertEqual(ex.bar(0)[0, 0], 1000)
+        self.assertEqual(b.qty[0, 0, 0], 0)
+        eq = ex.bar(1)[0, 0]
+        self.assertAlmostEqual(b.qty[0, 0, 0], 999 / 110)
+        self.assertAlmostEqual(eq, 999 / 110 * 115)
+        self.assertAlmostEqual(b.cash[0, 0], 0)
+
+    def test_round_trip_pnl_matches_cash(self):
+        ex, b = small([100, 100, 100, 130], [100, 100, 120, 130], [1, 1, 0, 0], spread=10)
+        for i in range(4):
+            ex.bar(i)
+        self.assertEqual(b.qty[0, 0, 0], 0)
+        sell = ex.trades[-1]
+        self.assertEqual(sell[4], "S")
+        self.assertAlmostEqual(b.cash[0, 0] - 1000, sell[8], places=6)
+        self.assertEqual(b.count[0, 0], 2)
+        self.assertEqual(b.fees[0, 0], 2)
+
+    def test_missing_bar_keeps_order_waiting(self):
+        ex, b = small([100, np.nan, 90], [100, np.nan, 90], [1, 1, 1])
+        ex.bar(0)
+        ex.bar(1)
+        self.assertEqual(b.qty[0, 0, 0], 0)
+        ex.bar(2)
+        self.assertAlmostEqual(b.qty[0, 0, 0], 999 / 90)
+
+    def test_leverage_and_knockout(self):
+        ex, b = small([100, 100, 100], [100, 110, 60], [1, 1, 1], lev=3, fee=0)
+        ex.bar(0)
+        self.assertAlmostEqual(ex.bar(1)[0, 0], 1300)
+        self.assertGreaterEqual(ex.bar(2)[0, 0], 0)
+        self.assertEqual(b.qty[0, 0, 0], 0)
+        self.assertEqual(ex.trades[-1][9], "knockout")
+
+    def test_dividend(self):
+        ex, b = small([100, 100], [100, 100], [1, 1], fee=0, divs={739000: [(0, 2.0)]})
+        ex.bar(0)
+        ex.bar(1)
+        ex.new_day(739000, 1)
+        self.assertAlmostEqual(b.cash[0, 0], 20)
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.now = NOW
+        cls.y = FakeYahoo(lambda: cls.now)
+        cls.real_time = time.time
+        time.time = lambda: cls.now
+        cls.s = Service(Path(cls.tmp.name) / "home", cls.y)
+        cls.s.open_store()
+        cls.s.configure({"months": 3})
+        cls.s.cycle(cls.now, True)
+
+    @classmethod
+    def tearDownClass(cls):
+        time.time = cls.real_time
+        cls.tmp.cleanup()
+
+
+class LiveTest(Base):
+    def test_2_live_equals_replay(self):
+        """Stündliche Schritte müssen dieselben Trades ergeben wie eine Rechnung am Stück."""
+        cls = type(self)
+        n0 = self.s.store.q("SELECT COUNT(*) FROM trades")[0][0]
+        day = day_of(self.now)
+        for d in (day + 1, day + 2):
+            for h in range(10, 19):
+                cls.now = at(d, h, 17)
+                self.s.cycle(cls.now, h == 10)
+        live = self.s.store.q("SELECT vid,b,ts,sym,side,round(qty,5) FROM trades ORDER BY vid,b,ts,sym,side")
+        self.assertGreater(len(live), n0)
+        other = Service(Path(self.tmp.name) / "other", self.y)
+        other.open_store()
+        other.configure({"months": 3})
+        other.store.set("start", self.s.store.get("start"))
+        other.cycle(self.now, True)
+        once = other.store.q("SELECT vid,b,ts,sym,side,round(qty,5) FROM trades ORDER BY vid,b,ts,sym,side")
+        same = len(set(live) & set(once)) / len(once)
+        self.assertGreater(same, 0.995)
+
+
+class ServiceTest(Base):
+    def ledger(self, vid, b):
+        """Bargeld und Bestand allein aus den Trades nachrechnen."""
+        cash, qty = BUDGETS[b], {}
+        for side, sym, q, px, fee in self.s.store.q("SELECT side,sym,qty,px,fee FROM trades WHERE vid=? AND b=? ORDER BY id", (vid, b)):
+            k = 1 if side == "B" else -1
+            cash -= k * q * px + fee
+            qty[sym] = qty.get(sym, 0) + k * q
+        return cash, qty
+
+    def test_1_books_balance(self):
+        s = self.s
+        for i, v in enumerate(s.vs):
+            if v.lev > 1:
+                continue
+            for b in (0, 5, 9):
+                cash, qty = self.ledger(v.vid, b)
+                self.assertAlmostEqual(cash, s.book.cash[i, b], places=4, msg=v.vid)
+                self.assertGreaterEqual(cash, -0.01)
+                for sym, q in qty.items():
+                    self.assertAlmostEqual(q, s.book.qty[i, b, s.m.col[sym]], places=6)
+        json.dumps([s.overview(5000), s.ranking(1000, "1w", "sharpe", False, None, 5), s.matrix(), s.markets(), s.ranking(2000, "live")], allow_nan=False)
+        for v in s.vs:
+            json.dumps([s.detail(v.vid, 1000), s.trades(v.vid, 1000)], allow_nan=False)
+
+    def test_3_restart_keeps_state(self):
+        a = self.s.current()
+        other = Service(self.s.home, self.y)
+        other.open_store()
+        other.cycle(self.now, False)
+        np.testing.assert_allclose(other.current(), a, rtol=1e-6)
+        other.store.db.close()
+
+    def test_4_custom_variant_pause_reset(self):
+        s = self.s
+        vid = s.add_variant("trend", dict(kurz=15, lang=80, top=4, pool="aktien"), 2)
+        with self.assertRaises(ValueError):
+            s.add_variant("trend", dict(kurz=15, lang=80, top=4, pool="aktien"), 2)
+        with self.assertRaises(ValueError):
+            s.add_variant("trend", dict(kurz=90, lang=80, top=4, pool="aktien"), 1)
+        s.catch_up()
+        self.assertGreater(s.detail(vid, 5000)["stats"]["trades"], 0)
+        s.pause(vid, 5000, True)
+        self.assertTrue(s.detail(vid, 5000)["paused"])
+        s.reset(vid, 5000)
+        d = s.detail(vid, 5000)
+        self.assertEqual((d["equity"], d["stats"]["trades"], d["paused"]), (5000, 0, False))
+        self.assertNotEqual(s.detail(vid, 10000)["stats"]["trades"], 0)
+        s.drop_variant(vid)
+        with self.assertRaises(KeyError):
+            s.index(vid)
+
+    def test_5_split(self):
+        s, cls = self.s, type(self)
+        s.reset("hold-EUNL.DE", 10000)
+        for h in (10, 11):
+            cls.now = at(day_of(self.now) + (3 if h == 10 else 0), h, 17)
+            s.cycle(cls.now, h == 10)
+        i, j = s.index("hold-EUNL.DE"), s.m.col["EUNL.DE"]
+        q, eq = s.book.qty[i, 5, j], s.current()[i, 5]
+        self.assertGreater(q, 0)
+        self.y.split["EUNL.DE"] = (day_of(self.now), 4.0)
+        cls.now = at(day_of(self.now), 12, 17)
+        s.cycle(cls.now, False)
+        self.assertAlmostEqual(s.book.qty[i, 5, j] / q, 4, places=6)
+        self.assertLess(abs(s.current()[i, 5] / eq - 1), 0.1)
+
+    def test_6_move_storage(self):
+        s = self.s
+        target = Path(self.tmp.name) / "hdd"
+        n = s.store.q("SELECT COUNT(*) FROM trades")
+        with self.assertRaises(ValueError):
+            s.move("relativ/pfad")
+        s.move(str(target))
+        self.assertTrue((target / "simbroker.db").exists())
+        self.assertFalse((s.home / "simbroker.db").exists())
+        self.assertEqual(s.store.q("SELECT COUNT(*) FROM trades"), n)
+        s.store.set("probe", 1)
+        # Platte weg: kein stiller Neuanfang
+        target.rename(target.with_name("weg"))
+        with self.assertRaises(Exception):
+            Service(s.home, self.y).open_store()
+        self.assertFalse(target.exists())
+        target.with_name("weg").rename(target)
+        s.move("")
+        self.assertTrue(s.storage()["default"])
+        self.assertEqual(s.store.get("probe"), 1)
+
+    def test_7_web(self):
+        srv = serve(self.s, "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_port}"
+
+        def call(path, data=None, **h):
+            req = urllib.request.Request(base + path, data=None if data is None else json.dumps(data).encode(), headers=h)
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read()
+        js = {"Content-Type": "application/json"}
+        for p in ("/", "/api/status", "/api/settings", "/api/overview?budget=2000", "/api/ranking", "/api/matrix", "/api/markets"):
+            self.assertEqual(call(p)[0], 200, p)
+        self.assertEqual(call("/../store.py")[0], 404)
+        self.assertEqual(call("/api/ranking?budget=7")[0], 400)
+        self.assertEqual(call("/api/bot?vid=gibtsnicht")[0], 404)
+        self.assertEqual(call("/api/settings", {"fee": 2})[0], 403)
+        self.assertEqual(call("/api/settings", {"fee": 2}, Origin="http://boese.example", **js)[0], 403)
+        self.assertEqual(call("/api/settings", {"fee": -2}, **js)[0], 400)
+        self.assertEqual(json.loads(call("/api/settings", {"fee": 1}, **js)[1]), {"ok": True, "rebuild": False})
+        srv.shutdown()
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

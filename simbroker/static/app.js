@@ -1,0 +1,439 @@
+"use strict";
+// ---------------------------------------------------------------- Helfer
+const $ = (s) => document.querySelector(s);
+const main = $("#main");
+function h(tag, props, ...kids) {
+  const [name, ...cls] = tag.split(".");
+  const el = document.createElement(name || "div");
+  if (cls.length) el.className = cls.join(" ");
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className += " " + v;
+    else if (k in el && typeof v !== "string") el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat(9).filter((x) => x != null && x !== false));
+  return el;
+}
+function s(tag, attrs, ...kids) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  el.append(...kids);
+  return el;
+}
+const nf = (d) => new Intl.NumberFormat("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
+const N0 = nf(0), N1 = nf(1), N2 = nf(2), QTY = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 4 });
+const eur = (x, d) => (x == null ? "–" : (d === 0 || (d == null && Math.abs(x) >= 10000) ? N0 : N2).format(x) + " €");
+const pct = (x) => (x == null ? "–" : (x > 0 ? "+" : x < 0 ? "−" : "") + (Math.abs(x) >= 10 ? N0 : N1).format(Math.abs(x * 100)) + " %");
+const sgn = (x, f = eur) => (x == null ? "–" : (x > 0 ? "+" : "") + f(x).replace("-", "−"));
+const tone = (x) => (x > 0.00005 ? "up" : x < -0.00005 ? "down" : "dim");
+const kilo = (b) => (b >= 1000 ? QTY.format(b / 1000) + "k €" : b + " €");
+const TZ = "Europe/Berlin";
+const when = (t, long) => new Date(t * 1000).toLocaleString("de-DE", long ? { timeZone: TZ, day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" } : { timeZone: TZ, day: "2-digit", month: "2-digit", year: "2-digit" });
+const BUDGETS = [1000, 2000, 3000, 5000, 7500, 10000, 15000, 20000, 30000, 50000];
+const state = {
+  budget: BUDGETS.includes(+localStorage.budget) ? +localStorage.budget : 10000,
+  lev: localStorage.lev !== "0", period: "all", metric: "ret", cat: "", cmp: "1", view: "list", find: "", range: "max",
+};
+const save = (k, v) => { state[k] = v; localStorage[k] = v === true ? "1" : v === false ? "0" : v; };
+
+async function api(path, body) {
+  const r = await fetch("/api/" + path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const d = await r.json();
+  if (!r.ok) throw Object.assign(new Error(d.error || "Fehler"), { status: r.status });
+  return d;
+}
+let toastTimer;
+function toast(t) {
+  const el = $("#toast");
+  el.textContent = t;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 4200);
+}
+const act = (fn) => async (e) => {
+  const b = e.currentTarget;
+  b.disabled = true;
+  try { await fn(e); } catch (x) { toast(x.message); } finally { b.disabled = false; }
+};
+
+// ---------------------------------------------------------------- Bausteine
+const ICONS = {
+  home: "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
+  charts: "M4 20V11M10 20V4M16 20v-7M22 20H2", market: "M3 17l6-6 4 4 8-9M15 6h6v6",
+  gear: "M4 7h10M18 7h2M4 17h2M10 17h10M16 7m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 17m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
+};
+const icon = (n) => s("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.9, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, s("path", { d: ICONS[n] }));
+const NAV = [["", "home", "Übersicht"], ["charts", "charts", "Charts"], ["markt", "market", "Märkte"], ["settings", "gear", "Einstellungen"]];
+
+function chips(items, value, pick, flat) {
+  const box = h("div.chips" + (flat ? ".flat" : ""), { role: "group" }, items.map(([v, t]) =>
+    h("button", { type: "button", class: v === value ? "on" : "", "aria-pressed": String(v === value), onclick: () => pick(v) }, t)));
+  requestAnimationFrame(() => { const on = box.querySelector(".on"); if (on) box.scrollLeft = on.offsetLeft - box.offsetLeft - box.clientWidth / 2 + on.clientWidth / 2; });
+  return box;
+}
+const budgetChips = () => chips(BUDGETS.map((b) => [b, kilo(b)]), state.budget, (b) => { save("budget", b); draw(); });
+const toggle = (text, on, fn) => h("label.switch", null, h("input", { type: "checkbox", role: "switch", checked: on, onchange: (e) => fn(e.target.checked) }), text);
+const levToggle = () => toggle("Hebel", state.lev, (v) => { save("lev", v); draw(); });
+const tag = (x) => x.lev > 1 && h("span.tag", { title: "Hebel" }, x.lev + "×");
+
+function move(x) {
+  if (x.prev == null) return h("span.move.dim", null, "Neu");
+  const d = x.prev - x.rank;
+  if (!d) return h("span.move.dim", { title: "Unverändert" }, "=");
+  return h("span.move." + (d > 0 ? "up" : "down"), { "aria-label": `${Math.abs(d)} Plätze ${d > 0 ? "gestiegen" : "gefallen"}` },
+    s("svg", { viewBox: "0 0 10 10", fill: "currentColor" }, s("path", { d: d > 0 ? "M5 1l4.5 8h-9z" : "M5 9L.5 1h9z" })), String(Math.abs(d)));
+}
+function spark(vals, w = 84, ht = 28) {
+  const lo = Math.min(...vals), hi = Math.max(...vals), k = hi - lo || 1;
+  const d = vals.map((v, i) => (i ? "L" : "M") + (1 + i / (vals.length - 1) * (w - 2)).toFixed(1) + " " + (ht - 2 - (v - lo) / k * (ht - 4)).toFixed(1)).join("");
+  return s("svg", { class: "spark", width: w, height: ht, "aria-hidden": "true" },
+    s("path", { d, fill: "none", stroke: `var(--${vals.at(-1) >= vals[0] ? "up" : "down"})`, "stroke-width": 1.6, "stroke-linejoin": "round" }));
+}
+const botLink = (vid) => "#/bot/" + encodeURIComponent(vid);
+function rankRow(x) {
+  const best = x.best === 1 ? "war schon Platz 1" : "Bestplatz " + x.best;
+  return h("a.rank", { href: botLink(x.vid) },
+    h("span.pos", null, String(x.rank)), move(x),
+    h("span", { style: "min-width:0" }, h("span.name-row", null, h("span.name", null, x.name), tag(x), x.paused && h("span.tag", null, "Pause")),
+      h("span.small.dim.cut", { style: "display:block" }, [x.cat, best, x.days10 > 0 && `${x.days10} Tage in den Top 10`].filter(Boolean).join(" · "))),
+    spark(x.spark),
+    h("span.num.ret." + tone(x.ret), null, state.metric === "sharpe" && x.byRisk ? h("span", null, N2.format(x.score), h("span.small.dim", { style: "display:block;font-weight:500" }, pct(x.ret))) : pct(x.ret)),
+    h("span.num.eq", null, eur(x.equity, 0)));
+}
+const symLine = (x, right, lead) => h("div.line", null, lead, h("div.grow", null, h("div.cut", { style: "font-weight:600" }, x.name), h("div.small.dim.cut", null, x.note || x.sym)), right);
+
+/** Liniendiagramm mit Fadenkreuz. series: [{name, vals, color, area}] */
+function lineChart(ts, series, { height = 270, live, base } = {}) {
+  const box = h("div.chart.full", { tabindex: "0", role: "img", "aria-label": series.map((x) => `${x.name}: zuletzt ${eur(x.vals.at(-1))}`).join(", ") });
+  const n0 = ts.length, step = Math.max(1, Math.ceil(n0 / 700));
+  const idx = []; for (let i = 0; i < n0; i += step) idx.push(i);
+  if (idx.at(-1) !== n0 - 1) idx.push(n0 - 1);
+  const T = idx.map((i) => ts[i]), S = series.map((x) => ({ ...x, v: idx.map((i) => x.vals[i]) })), n = T.length;
+  let last = 0;
+  const paint = () => {
+    const w = box.clientWidth;
+    if (!w || w === last) return;
+    last = w;
+    const top = 14, bot = 24, right = 54, left = 2, all = S.flatMap((x) => x.v).filter((v) => v != null);
+    let lo = Math.min(...all), hi = Math.max(...all);
+    const pad = (hi - lo) * 0.06 || hi * 0.01; lo -= pad; hi += pad;
+    const X = (i) => left + (n < 2 ? 0 : i / (n - 1)) * (w - left - right), Y = (v) => top + (hi - v) / (hi - lo) * (height - top - bot);
+    const svg = s("svg", { width: w, height });
+    const raw = (hi - lo) / 4, mag = 10 ** Math.floor(Math.log10(raw)), st = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((k) => k >= raw);
+    for (let v = Math.ceil(lo / st) * st; v < hi; v += st) {
+      const y = Math.round(Y(v)) + 0.5;
+      svg.append(s("line", { x1: 0, x2: w - right, y1: y, y2: y, stroke: "var(--line)" }), s("text", { x: w - 4, y: y + 4, "text-anchor": "end" }, hi >= 10000 ? QTY.format(+(v / 1000).toFixed(2)) + "k" : N0.format(v)));
+    }
+    const count = Math.max(2, Math.min(6, Math.floor(w / 130))), spanDays = (T.at(-1) - T[0]) / 86400;
+    for (let k = 0; k < count; k++) {
+      const i = Math.round((k + 0.5) / count * (n - 1));
+      svg.append(s("text", { x: X(i), y: height - 5, "text-anchor": "middle" }, new Date(T[i] * 1000).toLocaleDateString("de-DE", spanDays > 100 ? { month: "short", year: "2-digit" } : { day: "numeric", month: "short" })));
+    }
+    const liveAt = live ? T.findIndex((t) => t > live) : -1;
+    if (liveAt > 0) {
+      const x = X(liveAt), flip = x > w - right - 46;
+      svg.append(s("line", { x1: x, x2: x, y1: top - 4, y2: height - bot, stroke: "var(--ink2)", "stroke-width": 1.5, "stroke-dasharray": "6 4" }),
+        s("text", { x: x + (flip ? -5 : 5), y: top + 5, "text-anchor": flip ? "end" : "start" }, "Live ab hier"));
+    }
+    for (const x of [...S].reverse()) {
+      const d = x.v.map((v, i) => (v == null ? "" : (i && x.v[i - 1] != null ? "L" : "M") + X(i).toFixed(1) + " " + Y(v).toFixed(1))).join("");
+      if (x.area) svg.append(s("path", { d: d + `L${X(n - 1)} ${height - bot}L${X(0)} ${height - bot}Z`, fill: x.color, opacity: 0.1 }));
+      svg.append(s("path", { d, fill: "none", stroke: x.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    }
+    const end = S[0].v.at(-1);
+    svg.append(s("circle", { cx: X(n - 1), cy: Y(end), r: 4.5, fill: S[0].color, stroke: "var(--bg)", "stroke-width": 2 }));
+    const cross = s("g", { visibility: "hidden" }, s("line", { y1: top, y2: height - bot, stroke: "var(--ink2)" }), ...S.map((x) => s("circle", { r: 4.5, fill: x.color, stroke: "var(--bg)", "stroke-width": 2 })));
+    svg.append(cross);
+    box.replaceChildren(svg);
+    let cur = n - 1;
+    const show = (i) => {
+      cur = Math.max(0, Math.min(n - 1, i));
+      const x = X(cur), r = box.getBoundingClientRect(), tip = $("#tip");
+      cross.setAttribute("visibility", "visible");
+      cross.children[0].setAttribute("x1", x); cross.children[0].setAttribute("x2", x);
+      S.forEach((q, k) => { const c = cross.children[k + 1]; c.setAttribute("cx", x); c.setAttribute("cy", Y(q.v[cur] ?? lo)); });
+      tip.replaceChildren(h("div.dim", null, when(T[cur], true)), ...S.map((q) => h("div", null, h("i", { style: "background:" + q.color }), h("b", null, eur(q.v[cur])), h("span.dim", null, q.name, base ? " " + pct(q.v[cur] / base - 1) : ""))));
+      tip.hidden = false;
+      const tw = tip.offsetWidth;
+      tip.style.left = Math.max(8, Math.min(innerWidth - tw - 8, r.left + x + (x > w / 2 ? -tw - 14 : 14))) + "px";
+      tip.style.top = Math.max(8, r.top + 6) + "px";
+    };
+    const hide = () => { cross.setAttribute("visibility", "hidden"); $("#tip").hidden = true; };
+    const at = (e) => show(Math.round((e.clientX - box.getBoundingClientRect().left - left) / (w - left - right) * (n - 1)));
+    box.onpointermove = at; box.onpointerdown = at; box.onpointerleave = hide; box.onpointercancel = hide; box.onblur = hide;
+    box.onkeydown = (e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); show(cur + d * Math.max(1, Math.round(n / 80))); } };
+  };
+  new ResizeObserver(paint).observe(box);
+  return box;
+}
+const legend = (items) => h("div.legend", null, items.map(([c, t]) => h("span", null, h("i", { style: "background:" + c }), t)));
+
+/** Orders, Bestand und Beobachtungsliste eines Bots */
+function insight(d, short) {
+  const cap = (a) => (short ? a.slice(0, 5) : a), out = [];
+  if (d.orders.length) out.push(h("h3", null, "Handelt zur nächsten Kerze"), cap(d.orders).map((o) => symLine(o, h("div.num", null, h("b", null, eur(o.value, 0))), h("span.side." + (o.side === "B" ? "up" : "down"), null, o.side === "B" ? "Kauft" : "Verkauft"))));
+  if (short) out.push(h("h3", null, d.held.length ? "Hält gerade" : "Hält gerade nichts, wartet mit Bargeld"), cap(d.held).map((x) => symLine({ ...x, note: `${N0.format(x.weight * 100)} % des Portfolios` }, h("div.num", null, h("div", null, eur(x.px)), h("div.small." + tone(x.pnl_pct), null, pct(x.pnl_pct))))));
+  if (d.watch.length) out.push(h("h3", null, "Beobachtet"), (short ? d.watch.slice(0, 4) : d.watch).map((x) => symLine(x, h("div.meter", { role: "img", "aria-label": `Signalstärke ${N0.format(x.power)} von 100`, title: `Signalstärke ${N0.format(x.power)} von 100` }, h("i", { style: `width:${x.power}%` })))));
+  return out;
+}
+
+// ---------------------------------------------------------------- Seiten
+async function pageHome() {
+  const d = await api(`overview?budget=${state.budget}&lev=${+state.lev}`), L = d.leader;
+  const ser = [{ name: "Bot", vals: L.curve, color: "var(--accent)", area: true }];
+  if (L.bench_curve) ser.push({ name: "MSCI World", vals: L.bench_curve, color: "var(--muted)" });
+  return [
+    h("div.head", null, h("h1", null, "Übersicht"), levToggle()),
+    h("div.bar-row", null, budgetChips()),
+    h("section.hero", null,
+      h("div", { style: "min-width:0" },
+        h("div.dim", null, `Platz 1 mit ${eur(state.budget, 0)} Startbudget`),
+        h("a.who", { href: botLink(L.vid) }, L.name, tag(L)),
+        h("div.big", null, eur(L.equity)),
+        h("div.delta." + tone(L.ret), null, `${sgn(L.equity - state.budget)} (${pct(L.ret)})`),
+        lineChart(L.curve_ts, ser, { height: innerWidth > 1080 ? 400 : 260, live: L.live_from, base: state.budget }),
+        legend([["var(--accent)", L.name], ...(L.bench_curve ? [["var(--muted)", `MSCI World ${pct(d.bench.ret)}`]] : [])]),
+        h("p.small.dim", null, L.desc)),
+      h("div.card.panel", null, h("h2", null, "Jetzt im Blick"), insight(L, true))),
+    h("div.cols", null,
+      h("section.block", null, h("div.title-row", null, h("h2", null, "Top 10"), h("a.more", { href: "#/charts" }, "Alle Bots")), d.top.map(rankRow)),
+      h("div.stack", null,
+        h("section.card", null, h("h2", null, "Darauf setzen die Top 10"),
+          d.consensus.length ? d.consensus.map((x) => symLine({ ...x, note: `${x.bots} von 10 Bots halten es` }, h("div.num", null, h("div", null, eur(x.px)), h("div.small." + tone(x.day), null, pct(x.day))))) : h("div.dim", null, "Die besten Bots halten gerade nur Bargeld.")),
+        h("section.card", null, h("h2", null, "Einordnung"),
+          d.beat != null && h("div.line", null, h("div.grow", null, "Bots besser als MSCI World"), h("b", null, `${d.beat} von ${d.count}`)),
+          d.follow && h("a.line", { href: botLink(d.follow.vid) }, h("div.grow", null, h("div", null, "Den besten 3 Bots gefolgt"), h("div.small.dim", null, "jede Woche neu nachgemacht")), h("b." + tone(d.follow.ret), null, pct(d.follow.ret))),
+          d.bench && h("a.line", { href: botLink(d.bench.vid) }, h("div.grow", null, "MSCI World gehalten"), h("b." + tone(d.bench.ret), null, pct(d.bench.ret)))),
+        d.risers.length > 0 && h("section.card", null, h("h2", null, "Aufsteiger des Tages"), d.risers.map((x) => h("a.line", { href: botLink(x.vid) }, move(x), h("div.grow.name-row", null, h("span.cut", null, x.name), tag(x)), h("span.dim", null, "Platz " + x.rank)))))),
+    h("section.block", { style: "margin-top:34px" }, h("h2", null, "Letzte Trades der Top 10"),
+      d.recent.length ? h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, h("th", null, "Trade"), h("th.desk", null, "Bot"), h("th.num", null, "Betrag"), h("th.num", null, "Gewinn"))),
+        h("tbody", null, d.recent.map((t) => h("tr", null, h("td.trade", null, h("b." + (t.side === "B" ? "up" : "down"), null, t.side === "B" ? "Kauf " : "Verkauf "), t.name, h("div.small.dim", null, when(t.ts, true))),
+          h("td.desk", null, h("a", { href: botLink(t.vid) }, h("span.dim", null, t.rank + " "), t.bot)), h("td.num", null, eur(t.value, 0)), h("td.num." + tone(t.pnl), null, t.pnl == null ? "" : sgn(t.pnl))))))) : h("div.empty", null, "Noch keine Trades.")),
+  ];
+}
+
+const PERIODS = [["all", "Gesamt"], ["live", "Live"], ["1d", "1T"], ["1w", "1W"], ["1m", "1M"], ["3m", "3M"], ["6m", "6M"]];
+const pick = (label, items, key) => h("select", { "aria-label": label, onchange: (e) => { state[key] = e.target.value; draw(); } }, items.map(([v, t]) => h("option", { value: v, selected: state[key] === v }, t)));
+async function pageCharts() {
+  const q = `lev=${+state.lev}&period=${state.period}&metric=${state.metric}`;
+  const head = [
+    h("div.head", null, h("h1", null, "Charts"), chips([["list", "Rangliste"], ["matrix", "Budgetvergleich"]], state.view, (v) => { state.view = v; draw(); }, true)),
+  ];
+  const filters = (...more) => h("div.bar-row", null, chips(PERIODS, state.period, (v) => { state.period = v; draw(); }, true), pick("Wertung", [["ret", "Nach Rendite"], ["sharpe", "Nach Rendite je Risiko"]], "metric"), ...more, levToggle());
+  if (state.view === "matrix") {
+    const d = await api("matrix?" + q), show = (v) => (state.metric === "sharpe" ? N2.format(v) : pct(v));
+    const flat = d.rows.flatMap((r) => r.vals), hi = Math.max(...flat.map(Math.abs), 1e-9);
+    return [...head, filters(), h("h2", { style: "margin-bottom:12px" }, "Bester Bot je Startbudget"),
+      h("div.winners", null, d.winners.map((w) => h("a", { href: botLink(w.vid), onclick: () => save("budget", w.budget) }, h("span.dim.small", null, eur(w.budget, 0)), h("b." + tone(w.val), null, show(w.val)), h("span.small", null, w.name + (w.lev > 1 ? ` ${w.lev}×` : ""))))),
+      h("h2", { style: "margin-bottom:8px" }, "Die 25 stärksten über alle Budgets"),
+      h("div.scroll", null, h("table.matrix", null, h("thead", null, h("tr", null, h("th", null, "Bot"), d.budgets.map((b) => h("th.num", null, kilo(b))))),
+        h("tbody", null, d.rows.map((r) => h("tr", null, h("td", null, h("a.name-row", { href: botLink(r.vid) }, h("span.cut", null, r.name), tag(r))),
+          r.vals.map((v, k) => h("td", null, h("a.cell" + (r.ranks[k] === 1 ? ".first" : ""), { href: botLink(r.vid), onclick: () => save("budget", d.budgets[k]), title: `Platz ${r.ranks[k]} bei ${eur(d.budgets[k], 0)}`, style: `background:color-mix(in srgb,var(--${v >= 0 ? "accent" : "down"}) ${Math.round(4 + Math.abs(v) / hi * 34)}%,var(--card))` }, show(v))))))))),
+      h("p.small.dim", { style: "margin-top:10px" }, "Umrandet: Platz 1 bei diesem Startbudget.")];
+  }
+  const rows = await api(`ranking?budget=${state.budget}&${q}&cmp=${state.cmp}&cat=${encodeURIComponent(state.cat)}`);
+  if (state.metric === "sharpe") rows.forEach((x) => (x.byRisk = true));
+  const list = h("div"), cats = ["Momentum", "Trend", "Rücksetzer", "Faktoren", "Lernend", "Saison", "Stundentakt", "Meta", "Vergleich"];
+  const fill = () => {
+    const f = state.find.toLowerCase(), hit = rows.filter((x) => (x.name + " " + x.cat + " " + x.family).toLowerCase().includes(f));
+    list.replaceChildren(...(hit.length ? hit.map(rankRow) : [h("div.empty", null, "Kein Bot passt zu dieser Suche.")]));
+  };
+  fill();
+  return [...head, h("div.bar-row", { style: "margin-bottom:12px" }, budgetChips()),
+    filters(pick("Kategorie", [["", "Alle Kategorien"], ...cats.map((c) => [c, c])], "cat"), pick("Bewegung gegenüber", [["1", "Zum Vortag"], ["5", "Zur Vorwoche"]], "cmp"),
+      h("input", { type: "search", placeholder: "Suchen", "aria-label": "Bots durchsuchen", value: state.find, oninput: (e) => { state.find = e.target.value; fill(); } })), list];
+}
+
+const RANGES = [["1w", "1W", 7], ["1m", "1M", 31], ["3m", "3M", 92], ["6m", "6M", 183], ["max", "Max", 1e5]];
+async function pageBot(vid) {
+  const key = encodeURIComponent(vid), [d, t] = await Promise.all([api(`bot?vid=${key}&budget=${state.budget}&lev=${+state.lev}`), api(`trades?vid=${key}&budget=${state.budget}`)]);
+  const st = d.stats, holder = h("div");
+  const drawChart = () => {
+    const days = RANGES.find((r) => r[0] === state.range)[2], from = d.ts.at(-1) - days * 86400, i = Math.max(0, d.ts.findIndex((x) => x >= from));
+    const v = d.eq.slice(i), base = i ? v[0] : d.budget, ser = [{ name: "Bot", vals: v, color: "var(--accent)", area: true }];
+    if (d.bench) { const k = i ? v[0] / d.bench[i] : 1; ser.push({ name: "MSCI World", vals: d.bench.slice(i).map((x) => x * k), color: "var(--muted)" }); }
+    const diff = v.at(-1) - base;
+    holder.replaceChildren(h("div.delta." + tone(diff), null, `${sgn(diff)} (${pct(v.at(-1) / base - 1)})`), lineChart(d.ts.slice(i), ser, { height: 310, live: d.live_from, base }),
+      legend([["var(--accent)", "Dieser Bot"], ...(d.bench ? [["var(--muted)", "MSCI World gehalten"]] : [])]),
+      chips(RANGES.map((r) => [r[0], r[1]]), state.range, (r) => { state.range = r; drawChart(); }, true));
+  };
+  drawChart();
+  const stat = (k, v, c) => h("div", null, h("dt", null, k), h("dd", { class: c || "" }, v));
+  const maxB = Math.max(...d.budgets.map((b) => Math.abs(b.ret)), 1e-9), neg = d.budgets.some((b) => b.ret < 0), pos = d.budgets.some((b) => b.ret > 0), zero = neg && pos ? 50 : neg ? 100 : 0, span = neg && pos ? 50 : 100;
+  const rows = h("tbody"), more = h("button.btn", { type: "button", style: "margin-top:14px" }, "Weitere laden");
+  const addTrades = (list) => rows.append(...list.map((x) => h("tr", null, h("td.trade", null, h("b." + (x.side === "B" ? "up" : "down"), null, x.side === "B" ? "Kauf " : x.reason === "knockout" ? "Knock-out " : "Verkauf "), x.name, x.live && h("span.tag", { style: "margin-left:7px" }, "Live"), h("div.small.dim", null, when(x.ts, true))),
+    h("td.num.desk", null, QTY.format(x.qty)), h("td.num.desk", null, eur(x.px)), h("td.num", null, eur(x.qty * x.px)), h("td.num." + tone(x.pnl), null, x.pnl == null ? "" : sgn(x.pnl)))));
+  let seen = t.rows.length;
+  addTrades(t.rows);
+  more.hidden = seen >= t.total;
+  more.onclick = act(async () => { const n = await api(`trades?vid=${key}&budget=${state.budget}&offset=${seen}`); addTrades(n.rows); seen += n.rows.length; more.hidden = seen >= n.total || !n.rows.length; });
+  const post = (path, body, msg) => act(async () => { await api(path, body); toast(msg); await draw(); });
+  return [
+    h("div", { style: "margin-bottom:12px" }, h("a.more", { href: "#/charts" }, "Zu den Charts")),
+    h("div.head", { style: "margin-bottom:12px" }, h("h1.name-row", { style: "flex-wrap:wrap" }, d.name, tag(d), d.paused && h("span.tag", null, "Pausiert")),
+      h("div.actions", null, h("button.btn", { type: "button", onclick: post("pause", { vid, budget: state.budget, on: !d.paused }, d.paused ? "Bot läuft weiter" : "Bot pausiert") }, d.paused ? "Fortsetzen" : "Pausieren"),
+        h("button.btn", { type: "button", onclick: ask("Wirklich neu starten?", post("reset", { vid, budget: state.budget }, "Bot startet mit frischem Geld")) }, "Zurücksetzen"),
+        h("button.btn", { type: "button", onclick: () => { state.draft = { family: d.fkey, params: { ...d.params }, lev: d.lev }; location.hash = "#/settings"; } }, "Als Vorlage"),
+        d.custom && h("button.btn.bad", { type: "button", onclick: ask("Wirklich löschen?", act(async () => { await api("variant-delete", { vid }); toast("Variante gelöscht"); location.hash = "#/charts"; })) }, "Löschen"))),
+    h("div.bar-row", null, budgetChips()),
+    h("div.cols", { style: "margin-bottom:34px" },
+      h("div", { style: "min-width:0" }, h("div.dim", null, d.cat === "Vergleich" ? "Vergleichswert" : `Platz ${d.rank.rank} von ${d.field}`), h("div.big", null, eur(d.equity)), holder,
+        h("section.block", { style: "margin-top:32px" }, h("h2", null, "Portfolio"),
+          d.held.length ? h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, h("th", null, "Wert"), h("th.num.desk", null, "Stück"), h("th.num.desk", null, "Einstand"), h("th.num", null, "Kurswert"), h("th.num", null, "Gewinn"))),
+            h("tbody", null, d.held.map((x) => h("tr", null, h("td.trade", null, h("b", null, x.name), h("div.small.dim", null, `${N0.format(x.weight * 100)} % Anteil`)), h("td.num.desk", null, QTY.format(x.qty)), h("td.num.desk", null, eur(x.avg)), h("td.num", null, eur(x.value)), h("td.num." + tone(x.pnl), null, sgn(x.pnl), h("div.small", null, pct(x.pnl_pct))))),
+              h("tr", null, h("td.dim", null, d.cash < 0 ? "Kredit für den Hebel" : "Bargeld"), h("td.desk"), h("td.desk"), h("td.num", null, eur(d.cash)), h("td"))))) : h("div.empty", null, `Gerade keine Position. ${eur(d.cash)} liegen bereit.`)),
+        h("section.block", { style: "margin-top:34px" }, h("h2", null, "Trading-Historie"), t.total ? h("div", null, h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, h("th", null, "Trade"), ["Stück", "Kurs"].map((x) => h("th.num.desk", null, x)), ["Betrag", "Gewinn"].map((x) => h("th.num", null, x)))), rows)), more) : h("div.empty", null, "Noch keine Trades. Der Bot wartet auf sein erstes Signal."))),
+      h("div.stack", null,
+        (d.orders.length > 0 || d.watch.length > 0) && h("section.card.panel", null, h("h2", null, "Im Blick"), insight(d)),
+        h("section.card", null, h("h2", null, "Kennzahlen"), h("dl.stats", null, stat("Rendite gesamt", pct(st.ret), tone(st.ret)), stat("Seit Live-Start", pct(st.live), tone(st.live)), stat("Größter Rückgang", pct(st.drawdown)), stat("Rendite je Risiko", st.sharpe == null ? "–" : N2.format(st.sharpe)),
+          stat("Trefferquote", st.win == null ? "–" : N0.format(st.win * 100) + " %"), stat("Trades", N0.format(st.trades)), stat("Gebühren", eur(st.fees)), stat("Bester Tag", pct(st.best_day)))),
+        h("section.card", null, h("h2", null, "Rendite je Startbudget"), d.budgets.map((b) => { const w = Math.abs(b.ret) / maxB * span; return h("button.bbar" + (b.budget === state.budget ? ".on" : ""), { type: "button", onclick: () => { save("budget", b.budget); draw(); } }, h("span", null, kilo(b.budget)), h("span.track", null, h("i", { style: `width:${w}%;left:${b.ret >= 0 ? zero : zero - w}%;background:var(--${b.ret >= 0 ? "accent" : "down"});border-radius:${b.ret >= 0 ? "0 4px 4px 0" : "4px 0 0 4px"}` })), h("span.num", null, pct(b.ret))); })),
+        h("section.card", null, h("h2", null, d.family), h("p.dim", { style: "margin-bottom:8px" }, d.desc), Object.entries(d.params).map(([k, v]) => h("div.line", null, h("div.grow.dim", null, d.labels[k]), h("b", null, option(k, v)))), h("div.line", null, h("div.grow.dim", null, "Entscheidet"), h("b", null, d.tf === "h" ? "stündlich" : "täglich"))))),
+  ];
+}
+/** Zweites Antippen bestätigt, ohne Browserdialog */
+function ask(text, fn) {
+  let armed;
+  return (e) => {
+    const b = e.currentTarget;
+    if (armed) { clearTimeout(armed); armed = null; b.textContent = b.dataset.old; return fn(e); }
+    b.dataset.old = b.textContent;
+    b.textContent = text;
+    armed = setTimeout(() => { armed = null; b.textContent = b.dataset.old; }, 4000);
+  };
+}
+
+async function pageMarket() {
+  const rows = await api("markets"), body = h("tbody");
+  let sort = "day", dir = -1;
+  const cols = [["name", "Wert"], ["px", "Kurs"], ["day", "Heute"], ["month", "1 Monat"], ["year", "1 Jahr"], ["holders", "Strategien"]];
+  const fill = () => body.replaceChildren(...[...rows].sort((a, b) => dir * (sort === "name" ? b.name.localeCompare(a.name) : (a[sort] ?? -1e9) - (b[sort] ?? -1e9))).map((x) => h("tr", null, h("td", null, h("b", null, x.name), h("div.small.dim", null, x.kind)), h("td.num", null, eur(x.px)), h("td.num." + tone(x.day), null, pct(x.day)), h("td.num." + tone(x.month), null, pct(x.month)), h("td.num." + tone(x.year), null, pct(x.year)), h("td.num", { title: "Strategien, die diesen Wert gerade halten" }, `${x.holders} von ${x.bots}`), h("td.desk", null, spark(x.spark.filter((v) => v != null))))));
+  fill();
+  return [h("div.head", null, h("h1", null, "Märkte")), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, cols.map(([k, t], i) => h("th" + (i ? ".num" : ""), null, h("button", { type: "button", style: "font-weight:600", onclick: () => { dir = sort === k ? -dir : -1; sort = k; fill(); } }, t))), h("th.desk"))), body))];
+}
+
+const OPTIONS = { takt: { 1: "täglich", 5: "wöchentlich", 21: "monatlich" }, pool: { alle: "Aktien und ETFs", aktien: "nur Aktien", etf: "nur ETFs" }, risiko: { 0: "nein", 1: "ja" } };
+const option = (k, v) => OPTIONS[k]?.[v] ?? (typeof v === "number" ? QTY.format(v) : v);
+async function pageSettings() {
+  const c = await api("settings"), form = { months: c.months, fee: c.fee, spread: c.spread, rate: c.rate, off: [...c.off], extra: [...c.extra] };
+  const field = (label, input, hint) => h("div.field", null, h("label", null, label), input, hint && h("div.hint", null, hint));
+  const number = (k, step, max) => h("input", { type: "number", step: String(step), min: "0", max: String(max), value: String(form[k]), "aria-label": k, onchange: (e) => (form[k] = +e.target.value) });
+  const mlabel = h("b"), setM = (v) => { form.months = +v; mlabel.textContent = v == 1 ? "1 Monat" : v + " Monate"; };
+  setM(form.months);
+  const apply = act(async () => { await api("settings", form); await api("rebuild", {}); toast("Alle Bots werden neu gerechnet"); location.hash = "#/"; });
+  // Eigene Variante
+  const draft = state.draft || { family: "momentum", params: {}, lev: 1 };
+  state.draft = null;
+  const grid = h("div.form-grid"), desc = h("p.dim.small");
+  const names = Object.fromEntries([...c.universe, ...c.extra].map((x) => [x.sym, x.name]));
+  const drawForm = () => {
+    const f = c.families[draft.family];
+    desc.textContent = f.desc;
+    grid.replaceChildren(...Object.entries(f.params).map(([k, p]) => {
+      const set = (e) => (draft.params[k] = e.target.value);
+      let input;
+      if (Array.isArray(p.rule)) {
+        const [lo, hi, step] = p.rule;
+        draft.params[k] ??= step >= 1 ? Math.round(lo + (hi - lo) * 0.3) : +(lo + (hi - lo) * 0.4).toFixed(2);
+        input = h("input", { type: "number", min: String(lo), max: String(hi), step: String(step), value: String(draft.params[k]), oninput: set });
+      } else {
+        const opts = p.rule === "SYM" ? Object.entries(names).concat([["KORB", "Aktienkorb"]]) : p.rule.split("|").map((v) => [v, option(k, v)]);
+        draft.params[k] ??= opts[0][0];
+        input = h("select", { onchange: set }, opts.map(([v, t]) => h("option", { value: v, selected: String(draft.params[k]) === v }, t)));
+      }
+      return h("label", null, p.label + (Array.isArray(p.rule) ? ` (${QTY.format(p.rule[0])} bis ${QTY.format(p.rule[1])})` : ""), input);
+    }), h("label", null, "Hebel", h("select", { onchange: (e) => (draft.lev = +e.target.value) }, [1, 2, 3].map((x) => h("option", { value: String(x), selected: x === draft.lev }, x === 1 ? "ohne" : x + "×")))));
+  };
+  drawForm();
+  // Mitteilungen
+  const url = h("input.wide", { type: "text", value: c.push_url, placeholder: "https://ntfy.sh/mein-geheimer-name", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "aria-label": "ntfy-Adresse" });
+  const pb = h("select", { "aria-label": "Budget für Mitteilungen" }, BUDGETS.map((b) => h("option", { value: String(b), selected: b === c.push_budget }, eur(b, 0))));
+  const pushOn = h("input", { type: "checkbox", role: "switch", checked: c.push_on });
+  // Speicher
+  const mb = (x) => (x > 1e9 ? N1.format(x / 1e9) + " GB" : N0.format(x / 1e6) + " MB");
+  const path = h("input.wide", { type: "text", value: c.storage.default ? "" : c.storage.path, placeholder: "/mnt/hdd/sim-broker", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "aria-label": "Neuer Speicherort" });
+  const moveTo = (p) => act(async () => { await api("storage", { path: p() }); toast("Daten sind umgezogen"); await draw(); });
+  // Werte
+  const sym = h("input", { type: "text", placeholder: "Kürzel, z. B. BAYN.DE", "aria-label": "Yahoo-Kürzel" }), sname = h("input", { type: "text", placeholder: "Name", "aria-label": "Name" });
+  const kind = h("select", { "aria-label": "Art" }, [["stock", "Aktie"], ["etf", "ETF"], ["safe", "Sicherer Hafen"]].map(([v, t]) => h("option", { value: v }, t)));
+  const list = h("div.syms"), fillSyms = () => list.replaceChildren(...[...c.universe, ...form.extra].map((x) => {
+    const own = form.extra.includes(x), bad = c.errors[x.sym];
+    return h("div.line", null, h("div.grow", null, h("div.cut", null, x.name), h("div.small.cut." + (bad ? "down" : "dim"), { title: bad || "" }, bad ? "keine Kurse" : x.sym)),
+      own ? h("button.more", { type: "button", onclick: () => { form.extra = form.extra.filter((e) => e !== x); fillSyms(); } }, "Entfernen")
+        : x.sym === "EUNL.DE" ? h("span.small.dim", null, "Maßstab") : toggle("", !form.off.includes(x.sym), (on) => { form.off = on ? form.off.filter((q) => q !== x.sym) : [...form.off, x.sym]; }));
+  }));
+  fillSyms();
+  return [h("div.head", null, h("h1", null, "Einstellungen")), h("div.settings", null,
+    h("section.card", null, h("h2", null, "Rückrechnung und Kosten"),
+      field("Zurückrechnen", mlabel), h("input", { type: "range", min: "1", max: "23", value: String(form.months), "aria-label": "Monate zurückrechnen", oninput: (e) => setM(e.target.value) }),
+      field("Gebühr je Trade in Euro", number("fee", 0.5, 50), "Trade Republic nimmt 1 Euro."),
+      field("Spanne zwischen Kauf- und Verkaufskurs", number("spread", 0.5, 20), "1 heißt normal, 2 rechnet doppelt so teuer."),
+      field("Kreditzins für Hebel in % im Jahr", number("rate", 0.5, 30)),
+      h("p.small.dim", { style: "margin:10px 0 12px" }, "Beim Neurechnen beginnen alle Bots von vorn. Die bisherigen Live-Ergebnisse werden dabei ersetzt.", c.live_since ? ` Letzte verarbeitete Kerze: ${when(c.live_since, true)}.` : ""),
+      h("button.btn.main", { type: "button", onclick: ask("Wirklich alles neu rechnen?", apply) }, "Speichern und neu rechnen")),
+    h("section.card", { id: "variante" }, h("h2", null, "Eigene Variante"), h("select.wide", { "aria-label": "Strategie", onchange: (e) => { draft.family = e.target.value; draft.params = {}; drawForm(); } }, Object.entries(c.families).map(([k, f]) => h("option", { value: k, selected: k === draft.family }, f.name))), h("div", { style: "height:10px" }), desc, grid,
+      h("button.btn.main", { type: "button", onclick: act(async () => { const r = await api("variant", draft); toast("Variante wird zurückgerechnet"); state.await = r.vid; tick(); }) }, "Mit allen Budgets starten"),
+      c.custom.length > 0 && h("div", { style: "margin-top:16px" }, h("h3", null, "Deine Varianten"), c.custom.map((x) => h("a.line", { href: botLink(x.vid) }, h("div.grow.name-row", null, x.name, tag(x)))))),
+    h("section.card", null, h("h2", null, "Mitteilungen aufs iPhone"), h("p.dim.small", null, "Meldet neue Orders des Spitzenreiters und Wechsel auf Platz 1. Dafür die kostenlose App ntfy laden, dort einen schwer zu erratenden Namen abonnieren und ihn hier eintragen."),
+      field("Mitteilungen senden", h("label.switch", null, pushOn)), field("Spitzenreiter mit Startbudget", pb), h("div", { style: "margin:6px 0 12px" }, url),
+      h("div.actions", null, h("button.btn.main", { type: "button", onclick: act(async () => { await api("settings", { push_url: url.value.trim(), push_on: pushOn.checked, push_budget: +pb.value, leverage: state.lev }); toast("Gespeichert"); }) }, "Speichern"),
+        h("button.btn", { type: "button", onclick: act(async () => { await api("settings", { push_url: url.value.trim() }); await api("push-test", {}); toast("Testmitteilung gesendet"); }) }, "Test senden"))),
+    h("section.card", null, h("h2", null, "Speicherort"), h("div.line", null, h("div.grow", null, h("div.cut", null, c.storage.path), h("div.small.dim", null, `${mb(c.storage.bytes)} belegt, ${mb(c.storage.free)} frei`))),
+      h("p.dim.small", { style: "margin:4px 0 10px" }, "Kurse, Verläufe und Trades auf eine andere Platte verschieben. Das Original wird erst gelöscht, wenn die Kopie geprüft ist."), path,
+      h("div.actions", { style: "margin-top:12px" }, h("button.btn.main", { type: "button", onclick: moveTo(() => path.value.trim()) }, "Daten verschieben"), !c.storage.default && h("button.btn", { type: "button", onclick: moveTo(() => "") }, "Zurück zum Standard"))),
+    h("section.card", null, h("h2", null, "Aktien und ETFs"), h("p.dim.small", { style: "margin-bottom:6px" }, "Änderungen gelten nach dem Neurechnen. Eigene Werte brauchen das Yahoo-Kürzel einer Notierung in Euro."), list,
+      h("div.actions", { style: "margin:14px 0" }, sym, sname, kind, h("button.btn", { type: "button", onclick: () => { const v = sym.value.trim().toUpperCase(); if (!v) return toast("Bitte ein Kürzel eingeben"); form.extra.push({ sym: v, name: sname.value.trim() || v, kind: kind.value }); sym.value = sname.value = ""; fillSyms(); } }, "Hinzufügen")),
+      h("button.btn.main", { type: "button", onclick: ask("Wirklich alles neu rechnen?", apply) }, "Speichern und neu rechnen")),
+    h("section.card", null, h("h2", null, "Darstellung"), field("Heller Modus", toggle("", document.documentElement.dataset.theme === "light", (on) => { localStorage.theme = document.documentElement.dataset.theme = on ? "light" : "dark"; themeColor(); })), field("Hebel-Bots anzeigen", toggle("", state.lev, (v) => { save("lev", v); api("settings", { leverage: v }).catch((e) => toast(e.message)); }))))];
+}
+
+// ---------------------------------------------------------------- Ablauf
+const themeColor = () => $("meta[name=theme-color]").setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--bg").trim());
+let seq = 0, route = null, status = {}, lastData = 0;
+async function draw() {
+  const my = ++seq, [, page = "", arg = ""] = location.hash.split("/"), key = page + arg, fresh = key !== route;
+  document.querySelectorAll("#nav a").forEach((a) => { const on = a.dataset.page === page || (page === "bot" && a.dataset.page === "charts"); a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
+  main.classList.add("busy");
+  try {
+    const pages = { "": pageHome, charts: pageCharts, bot: () => pageBot(decodeURIComponent(arg)), markt: pageMarket, settings: pageSettings };
+    const jump = state.draft, kids = await (pages[page] || pageHome)();
+    if (my !== seq) return;
+    main.replaceChildren(...kids.flat(9).filter(Boolean));
+    $("#tip").hidden = true;
+    if (fresh) { scrollTo(0, 0); route = key; }
+    if (page === "settings" && jump) $("#variante").scrollIntoView();
+    lastData = Date.now();
+  } catch (e) {
+    if (my !== seq) return;
+    if (e.status === 503) main.replaceChildren(h("div.empty", null, h("h2", null, "Gleich geht es los"), h("p", { style: "margin-top:6px" }, "Beim ersten Start werden echte Kurse geladen und alle Bots zurückgerechnet. Das dauert ein paar Minuten.")));
+    else if (e.status === 404 && page === "bot") main.replaceChildren(h("div.empty", null, "Diesen Bot gibt es noch nicht oder nicht mehr. ", h("a.more", { href: "#/charts" }, "Zu den Charts")));
+    else if (fresh || !main.children.length) main.replaceChildren(h("div.empty", null, e instanceof TypeError ? "Keine Verbindung zum Server. Neuer Versuch läuft." : e.message));
+    route = null;
+  } finally { if (my === seq) main.classList.remove("busy"); }
+}
+let timer;
+async function tick() {
+  clearTimeout(timer);
+  let busy = false;
+  try {
+    const st = await api("status"), was = status, page = location.hash.split("/")[1] || "";
+    status = st;
+    busy = !["ok"].includes(st.phase);
+    const b = $("#banner");
+    b.hidden = !busy;
+    b.className = st.phase === "error" ? "err" : "";
+    if (busy) b.replaceChildren(st.text, st.phase === "error" ? "" : h("div.bar", null, h("i", { style: `width:${st.pct}%` })));
+    $("#nav .state").replaceChildren(h("span.dot" + (st.open ? ".live" : "")), st.open ? "Börse offen" : "Börse geschlossen", st.asof ? h("div", null, "Kurse von " + when(st.asof, true)) : "");
+    if (state.await && !busy && was.version !== st.version) { const v = state.await; state.await = null; location.hash = botLink(v); }
+    else if (page !== "settings" && (was.version !== undefined && was.version !== st.version || was.ready !== st.ready && was.ready !== undefined || route === null && st.ready || st.open && Date.now() - lastData > 60000)) draw();
+  } catch { busy = true; }
+  timer = setTimeout(tick, busy ? 2000 : 10000);
+}
+$("#nav").append(h("div.brand", null, "Sim-Broker"), ...NAV.map(([p, i, t]) => h("a", { href: "#/" + p, "data-page": p }, icon(i), h("span", null, t))), h("div.state"));
+themeColor();
+addEventListener("hashchange", draw);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+draw();
+tick();

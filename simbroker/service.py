@@ -1,0 +1,686 @@
+"""Verbindet Kurse, Bots und Ablage. Hält alles Nötige für die Webansicht im Speicher."""
+import json
+import logging
+import os
+import shutil
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import numpy as np
+
+from . import push
+from .engine import Book, Exchange, plan, replay
+from .market import Feed, Market, Refused, at, bar_done, day_of, local, market_open
+from .store import Store, pack, unpack
+from .strategies import Variant, compute, defaults
+from .universe import BENCHMARK, BUDGETS, UNIVERSE
+
+log = logging.getLogger("service")
+SETTINGS = {"months": 12, "fee": 1.0, "spread": 1.0, "rate": 6.0, "leverage": True,
+            "push_on": False, "push_url": "", "push_budget": 10000, "extra": [], "off": []}
+POLL = 600
+B = len(BUDGETS)
+BENCH = Variant("hold", {"wert": BENCHMARK}).vid
+DB = "simbroker.db"
+
+
+@contextmanager
+def soon(lock):
+    """Kurz auf eine laufende Rechnung warten, dann klar absagen statt zu hängen."""
+    if not lock.acquire(timeout=8):
+        raise ValueError("Gerade läuft eine Rechnung. Bitte gleich noch einmal versuchen.")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+class Unavailable(Exception):
+    pass
+
+
+class Service:
+    def __init__(self, home, client=None):
+        self.home = Path(home)
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.client = client
+        self.lock = threading.RLock()     # schützt den Zustand für die Webansicht
+        self.work = threading.Lock()      # nur eine Rechnung gleichzeitig
+        self.wake = threading.Event()
+        self.status = {"phase": "start", "text": "Startet", "pct": 0}
+        self.jobs = []
+        self.store = None
+        self.reset_memory()
+
+    def reset_memory(self):
+        self.m, self.vs, self.book, self.sig = None, [], None, {}
+        self.ts, self.eq, self.last_day = [], None, 0
+        self.version = 0
+        self.rank_cache = {}
+
+    # ------------------------------------------------------------ Speicherort
+    def data_dir(self):
+        f = self.home / "location.json"
+        return Path(json.loads(f.read_text())["path"]) if f.exists() else self.home
+
+    def open_store(self):
+        d = self.data_dir()
+        if d != self.home and not (d / DB).exists():
+            # Platte nicht eingehängt: niemals still eine leere Datenbank anlegen
+            raise Unavailable(f"Speicherort {d} ist nicht erreichbar. Ist die Festplatte eingehängt?")
+        self.store = Store(str(d / DB))
+        self.cfg = {**SETTINGS, **self.store.get("settings", {})}
+        self.feed = Feed(self.store, self.client)
+
+    def move(self, target):
+        """Datenbank umziehen: kopieren, prüfen, umschalten, erst dann das Original löschen."""
+        target = Path(target or self.home)
+        if not target.is_absolute():
+            raise ValueError("Bitte einen vollständigen Pfad angeben, zum Beispiel /mnt/hdd/sim-broker")
+        old = self.data_dir()
+        if target.resolve() == old.resolve():
+            raise ValueError("Die Daten liegen bereits dort")
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            probe = target / ".sim-broker-test"
+            probe.write_text("ok")
+            probe.unlink()
+        except OSError:
+            raise ValueError(f"Kein Schreibzugriff auf {target}. Einmal auf dem Server ausführen: "
+                             f"sudo mkdir -p '{target}' && sudo chown sim-broker '{target}'")
+        if (target / DB).exists():
+            raise ValueError("Dort liegt schon eine Sim-Broker-Datenbank")
+        size = (old / DB).stat().st_size
+        if shutil.disk_usage(target).free < size * 1.2 + 5e7:
+            raise ValueError("Am Ziel ist zu wenig Platz frei")
+        tmp = target / (DB + ".tmp")
+        with soon(self.work), self.lock, self.store.lock:
+            try:
+                dst = sqlite3.connect(tmp)
+                try:
+                    self.store.db.backup(dst)
+                    if dst.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                        raise ValueError("Die Kopie ist fehlerhaft, es bleibt alles beim Alten")
+                finally:
+                    dst.close()
+                os.replace(tmp, target / DB)
+                fresh = Store(str(target / DB))
+            except (OSError, sqlite3.Error) as e:
+                for f in (tmp, target / DB):
+                    f.unlink(missing_ok=True)
+                raise ValueError(f"Umzug fehlgeschlagen, es bleibt alles beim Alten: {e}")
+            loc = self.home / "location.json"
+            if target.resolve() == self.home.resolve():
+                loc.unlink(missing_ok=True)
+            else:
+                part = self.home / "location.tmp"
+                part.write_text(json.dumps({"path": str(target)}))
+                os.replace(part, loc)
+            self.store.db.close()
+            self.store.db = fresh.db  # Feed und offene Verweise nutzen dasselbe Objekt weiter
+            for suffix in ("", "-wal", "-shm"):
+                (old / (DB + suffix)).unlink(missing_ok=True)
+
+    def storage(self):
+        d = self.data_dir()
+        size = sum(f.stat().st_size for f in d.glob(DB + "*"))
+        du = shutil.disk_usage(d)
+        return {"path": str(d), "default": d == self.home, "bytes": size, "free": du.free}
+
+    # ------------------------------------------------------------ Stammdaten
+    def info(self):
+        off = set(self.cfg["off"])
+        base = {s: (n, k, sp) for s, n, k, sp in UNIVERSE if s not in off}
+        base.update({e["sym"]: (e["name"], e["kind"], 8) for e in self.cfg["extra"]})
+        return base
+
+    def names(self):
+        return {**{s: n for s, n, *_ in UNIVERSE}, **{e["sym"]: e["name"] for e in self.cfg["extra"]}}
+
+    def variants(self):
+        own = [Variant(f, json.loads(p), lev, True) for _, f, p, lev in self.store.q("SELECT * FROM custom")]
+        seen, out = set(), []
+        for v in defaults() + own:
+            if v.vid not in seen and not (v.family == "hold" and v.p["wert"] in self.cfg["off"]):
+                seen.add(v.vid)
+                out.append(v)
+        return out
+
+    def say(self, phase, text, pct=0):
+        self.status = {"phase": phase, "text": text, "pct": round(pct)}
+
+    # ------------------------------------------------------------ Ablauf
+    def run(self):
+        """Hauptschleife im Hintergrund."""
+        first, last_poll, daily_for = True, 0, None
+        while True:
+            try:
+                if self.store is None:
+                    self.open_store()
+                now = time.time()
+                while self.jobs:
+                    self.jobs.pop(0)()
+                    first = first or self.m is None
+                due_bar = now >= self.next_done(last_poll)
+                if first or due_bar or (market_open(now) and now - last_poll >= POLL):
+                    last_poll = now
+                    today = day_of(now)
+                    daily = daily_for != today
+                    with self.work:
+                        self.cycle(now, daily, loud=first)
+                    if daily and self.m is not None:
+                        daily_for = today
+                    first = self.m is None
+                    if first:
+                        time.sleep(30)
+            except Unavailable as e:
+                self.say("error", str(e))
+                time.sleep(20)
+            except Refused as e:
+                log.warning("%s", e)
+                self.say("error", f"{e}. Nächster Versuch in 10 Minuten.")
+                last_poll = time.time() if self.m is not None else 0
+                self.wake.wait(600)
+            except Exception as e:
+                log.exception("Fehler im Ablauf")
+                self.say("error", f"Interner Fehler, neuer Versuch läuft: {e}")
+                first = True
+                time.sleep(30)
+            self.wake.wait(20)
+            self.wake.clear()
+
+    @staticmethod
+    def next_done(after):
+        """Nächster Zeitpunkt nach after, zu dem eine Stundenkerze fertig wird."""
+        t = int(after)
+        base = t - t % 3600
+        for k in range(-3, 100):
+            start = base + k * 3600
+            d = local(start)
+            if d.weekday() < 5 and 9 <= d.hour <= 17:
+                end = min(start + 3600, at(d.toordinal(), 17, 35)) + 16 * 60
+                if end > t:
+                    return end + 30
+        return t + 3600
+
+    def cycle(self, now, daily, loud=False):
+        info = self.info()
+        if loud:
+            self.say("data", "Lädt echte Kurse", 0)
+        self.feed.refresh(list(info), daily=daily, progress=lambda i, n, s: loud and self.say(
+            "data", f"Lädt echte Kurse: {info[s][0]}", i / n * 60))
+        newest = self.store.q("SELECT MAX(ts) FROM bars_h")[0][0]
+        if newest is None:
+            why = next(iter(self.feed.errors.values()), "")
+            self.say("error", f"Noch keine Kurse erhalten, neuer Versuch läuft. {why}")
+            return
+        cursor = self.store.get("cursor")
+        if cursor is None and self.feed.errors:  # vor der Rückrechnung Ausfälle noch einmal versuchen
+            self.feed.refresh([s for s in info if s in self.feed.errors], daily=True)
+        open_split = self.store.q("SELECT 1 FROM splits WHERE applied=0")
+        fresh = cursor is None or open_split or self.m is None or any(
+            t > cursor["ts"] and bar_done(t, now) for t, in self.store.q("SELECT DISTINCT ts FROM bars_h WHERE ts>?", (cursor["ts"],)))
+        if fresh:
+            self.step(now, loud)
+        self.say("ok", "Aktuell", 100)
+
+    def step(self, now, loud=False):
+        """Neue Kerzen handeln und neue Varianten nachrechnen."""
+        info = self.info()
+        if loud:
+            self.say("signals", "Berechnet Signale", 60)
+        m = Market.load(self.store, info, now)
+        if m is None:
+            return
+        vs = self.variants()
+        sig = compute(m, vs, lambda i, n: loud and self.say("signals", "Berechnet Signale", 60 + i / n * 15))
+        spread = [info[s][2] * self.cfg["spread"] for s in m.syms]
+        cur = self.store.get("cursor")
+        start = self.store.get("start")
+        if start is None:
+            start = int(max(now - self.cfg["months"] * 30.4 * 86400, m.ts[0]))
+            self.store.set("start", start)
+        saved = dict(self.store.q("SELECT vid, blob FROM state")) if cur else {}
+        old = [v for v in vs if v.vid in saved]
+        new = [v for v in vs if v.vid not in saved]
+        rows, trades, parts = [], [], {}
+        last_day = cur["day"] if cur else 0
+        cfg = (self.cfg["fee"], self.cfg["rate"] / 100)
+
+        if old:
+            book = Book.join([self.revive(saved[v.vid], m) for v in old])
+            ex = Exchange(m, old, sig, book, spread, *cfg)
+            ts, eqs, last_day = replay(m, ex, int(np.searchsorted(m.ts, cur["ts"], "right")), cur["day"])
+            rows += [(v.vid, t, e[i].astype(np.float32).tobytes()) for t, e in zip(ts, eqs) for i, v in enumerate(old)]
+            trades += ex.trades
+            parts.update({v.vid: book.part(i) for i, v in enumerate(old)})
+        if new:
+            book = Book(len(new), B, len(m.syms), BUDGETS)
+            ex = Exchange(m, new, sig, book, spread, *cfg)
+            i0 = int(np.searchsorted(m.ts, start))
+            ts, eqs, day2 = replay(m, ex, i0, int(m.bar_day[min(i0, len(m.ts) - 1)]) - 1,
+                                   lambda i, n: loud and self.say("replay", "Rechnet die Bots zurück", 75 + i / max(n, 1) * 23))
+            book.start[:] = m.ts[-1]  # ab hier läuft der Bot live
+            last_day = max(last_day, day2)
+            rows += [(v.vid, t, e[i].astype(np.float32).tobytes()) for t, e in zip(ts, eqs) for i, v in enumerate(new)]
+            trades += ex.trades
+            parts.update({v.vid: book.part(i) for i, v in enumerate(new)})
+
+        syms = np.array(m.syms)
+        with self.store.tx():
+            self.store.many("INSERT OR REPLACE INTO equity VALUES(?,?,?)", rows)
+            self.store.many("INSERT INTO trades(vid,b,ts,sym,side,qty,px,fee,pnl,reason) VALUES(?,?,?,?,?,?,?,?,?,?)", trades)
+            self.store.many("INSERT OR REPLACE INTO state VALUES(?,?)", [(k, pack(syms=syms, **p)) for k, p in parts.items()])
+            self.store.q("UPDATE splits SET applied=1")
+            self.store.set("cursor", {"ts": int(m.ts[-1]), "day": last_day})
+        before = self.leader_id() if cur and self.eq is not None else None
+        with self.lock:
+            self.m, self.vs, self.sig = m, vs, sig
+            self.book = Book.join([parts[v.vid] for v in vs])
+            self.load_equity()
+        if cur and old:
+            self.notify(before, rows)
+
+    def revive(self, blob, m):
+        """Gespeicherten Zustand auf die aktuelle Werteliste übertragen und Splits anwenden."""
+        z = unpack(blob)
+        N = len(m.syms)
+        out = {k: z[k] for k in Book.F2}
+        for k in Book.F3:
+            out[k] = np.full((B, N), np.nan if k == "pend" else 0.0)
+        for j, s in enumerate(z["syms"].tolist()):
+            if s in m.col:
+                for k in Book.F3:
+                    out[k][:, m.col[s]] = z[k][:, j]
+            elif (z["qty"][:, j] > 0).any():  # Wert liefert keine Kurse mehr: zum Einstand auflösen
+                out["cash"] = out["cash"] + z["qty"][:, j] * z["avg"][:, j]
+        for s, r in self.store.q("SELECT sym, ratio FROM splits WHERE applied=0"):
+            if s in m.col:
+                out["qty"][:, m.col[s]] *= r
+                out["avg"][:, m.col[s]] /= r
+        return out
+
+    def load_equity(self):
+        """Kapitalverläufe als Matrix [Variante, Budget, Zeit]."""
+        ts = [t for t, in self.store.q("SELECT ts FROM equity WHERE vid=? ORDER BY ts", (self.vs[0].vid,))]
+        E = np.full((len(self.vs), len(ts), B), np.nan, np.float32)
+        pos = {t: i for i, t in enumerate(ts)}
+        for i, v in enumerate(self.vs):
+            r = self.store.q("SELECT ts, blob FROM equity WHERE vid=? ORDER BY ts", (v.vid,))
+            E[i, [pos[t] for t, _ in r if t in pos]] = np.frombuffer(b"".join(b for t, b in r if t in pos), np.float32).reshape(-1, B)
+        self.ts = np.array(ts, np.int64)
+        self.eq = E.transpose(0, 2, 1)
+        days = np.array([day_of(t) for t in ts])
+        self.day_idx = np.flatnonzero(np.append(days[1:] != days[:-1], True)) if ts else np.array([], int)
+        self.version += 1
+        self.rank_cache = {}
+
+    # ------------------------------------------------------------ Bewertung
+    def prices(self):
+        """Letzte Kerze, überschrieben durch neuere Einzelkurse."""
+        px = self.m.C[-1].copy()
+        for s, (p, t) in list(self.feed.quotes.items()):
+            j = self.m.col.get(s)
+            if j is not None and t > self.m.ts[-1] and np.isfinite(px[j]) and 0.6 < p / px[j] < 1.6:
+                px[j] = p
+        return px
+
+    def today(self):
+        """Tag des neuesten Kurses; vormittags schon vor der ersten fertigen Kerze der neue Tag."""
+        return max([int(self.m.bar_day[-1])] + [day_of(t) for _, t in list(self.feed.quotes.values())])
+
+    def prev_close(self):
+        return self.m.dC[-1] if self.today() > self.m.days[-1] else self.m.dC[-2]
+
+    def grid(self, b):
+        """Tagesendwerte [Variante, Tag] samt ihrer Kerzenindizes; der letzte Tag ist heute."""
+        idx = self.day_idx
+        if self.today() > self.m.bar_day[-1]:
+            idx = np.append(idx, idx[-1])
+        return self.eq[:, b, :][:, idx], idx
+
+    def current(self):
+        return self.book.cash + np.nansum(self.book.qty * self.prices(), -1)
+
+    def _base(self, period, last):
+        """Index der Tageswerte, gegen den gerechnet wird; -1 steht für das Startbudget."""
+        n = {"1d": 1, "1w": 5, "1m": 21, "3m": 63, "6m": 126}.get(period)
+        return -1 if n is None or n > last else last - n
+
+    def scores(self, b, period, metric, back=0, now=None):
+        """Kennzahl aller Varianten für ein Budget, wahlweise vor back Handelstagen."""
+        D, idx = self.grid(b)
+        last = D.shape[1] - 1 - back
+        if last < 0:
+            return None
+        end = D[:, last] if back or now is None else now[:, b]
+        if period == "live":
+            start = self.book.start[:, b]
+            i = np.clip(np.searchsorted(self.ts, start, "right") - 1, 0, len(self.ts) - 1)
+            base = self.eq[np.arange(len(D)), b, i]
+            k = min(int(np.searchsorted(idx, i.min())), last)
+            if back and idx[last] < i.min():
+                return None
+        else:
+            k = self._base(period, last)
+            base = np.full(len(D), float(BUDGETS[b])) if k < 0 else D[:, k]
+        if metric == "sharpe":
+            seg = np.concatenate([base[:, None], D[:, k + 1:last], end[:, None]], 1)
+            r = np.diff(seg, axis=1) / np.maximum(seg[:, :-1], 1)
+            sd = r.std(1)
+            return np.divide(r.mean(1) * np.sqrt(252), sd, out=np.zeros(len(sd)), where=sd > 1e-9)
+        return end / np.maximum(base, 1) - 1
+
+    def allowed(self, lev, cat=None):
+        # Kaufen und Halten ist der Maßstab, kein Teilnehmer der Rangliste
+        return np.array([(lev or v.lev == 1) and (v.cat == cat if cat else v.cat != "Vergleich") for v in self.vs])
+
+    @staticmethod
+    def places(score, mask):
+        s = np.where(mask & np.isfinite(score), score, -np.inf)
+        order = np.argsort(-s, kind="stable")
+        rank = np.empty(len(s), int)
+        rank[order] = np.arange(1, len(s) + 1)
+        return rank
+
+    def ranking(self, budget, period="all", metric="ret", lev=True, cat=None, back=1):
+        b = BUDGETS.index(budget)
+        now = self.current()
+        mask = self.allowed(lev, cat)
+        s = self.scores(b, period, metric, 0, now)
+        r = s if metric == "ret" else self.scores(b, period, "ret", 0, now)
+        rank = self.places(s, mask)
+        ps = self.scores(b, period, metric, back)
+        prev = self.places(ps, mask) if ps is not None else None
+        best, days10 = self.history(b, lev, cat)
+        D, _ = self.grid(b)
+        names, out = self.names(), []
+        for i in np.argsort(rank):
+            if not mask[i]:
+                continue
+            v = self.vs[i]
+            line = np.append(D[i, -60:-1], now[i, b])
+            out.append({"vid": v.vid, "name": v.title(names), "family": v.f["name"], "cat": v.cat, "lev": v.lev, "custom": v.custom,
+                        "rank": int(rank[i]), "prev": int(prev[i]) if prev is not None else None,
+                        "ret": num(r[i]), "score": num(s[i]), "equity": num(now[i, b]), "best": int(min(best[i], rank[i] if period == "all" and metric == "ret" else best[i])),
+                        "days10": int(days10[i]), "trades": int(self.book.count[i, b]), "paused": bool(self.book.paused[i, b]),
+                        "spark": [round(float(x), 1) for x in line[:: max(1, len(line) // 30)]] + [round(float(line[-1]), 1)]})
+        return out
+
+    def history(self, b, lev, cat):
+        """Beste je erreichte Platzierung und Tage in den Top 10 nach Gesamtrendite."""
+        key = (b, lev, cat)
+        if key not in self.rank_cache:
+            D = np.where(self.allowed(lev, cat)[:, None], np.nan_to_num(self.eq[:, b, :][:, self.day_idx]), -1)
+            place = np.argsort(np.argsort(-D, axis=0, kind="stable"), axis=0) + 1
+            settled = place[:, 20:] if place.shape[1] > 25 else place  # die ersten Tage sind Zufall
+            self.rank_cache[key] = (settled.min(1), (settled <= 10).sum(1))
+        return self.rank_cache[key]
+
+    def leader_id(self):
+        r = self.ranking(self.cfg["push_budget"], lev=self.cfg["leverage"])
+        return r[0]["vid"] if r else None
+
+    # ------------------------------------------------------------ Einblick in einen Bot
+    def index(self, vid):
+        for i, v in enumerate(self.vs):
+            if v.vid == vid:
+                return i
+        raise KeyError(vid)
+
+    def insight(self, i, b):
+        """Was der Bot hält, als Nächstes handelt und worauf er lauert."""
+        v, bk, m, px = self.vs[i], self.book, self.m, self.prices()
+        names = self.names()
+        qty, avg = bk.qty[i, b], bk.avg[i, b]
+        eq = float(bk.cash[i, b] + np.nansum(qty * px))
+        d, sell, buy = plan(bk.pend[i, b], qty, px, np.array(eq), v.lev)
+        s = self.sig[v.vid]
+        prev = self.prev_close()
+        item = lambda j: {"sym": m.syms[j], "name": names.get(m.syms[j], m.syms[j]), "px": num(px[j]), "day": num(px[j] / prev[j] - 1),
+                          "power": num(s.power[j]), "note": s.note[j]}
+        held = [{**item(j), "qty": num(qty[j], 6), "avg": num(avg[j]), "value": num(qty[j] * px[j]), "weight": num(qty[j] * px[j] / max(eq, 1)),
+                 "pnl": num((px[j] - avg[j]) * qty[j]), "pnl_pct": num(px[j] / avg[j] - 1) if avg[j] else 0}
+                for j in np.argsort(-np.nan_to_num(qty * px)) if qty[j] > 0]
+        orders = [{**item(j), "side": "B" if buy[j] else "S", "value": num(abs(d[j]))} for j in np.flatnonzero(buy | sell)]
+        busy = {x["sym"] for x in held} | {x["sym"] for x in orders}
+        watch = [] if v.cat == "Vergleich" else [item(j) for j in np.argsort(-s.power, kind="stable") if s.power[j] >= 40 and m.syms[j] not in busy][:6]
+        return {"held": held, "orders": orders, "watch": watch, "cash": num(bk.cash[i, b]), "equity": num(eq)}
+
+    def detail(self, vid, budget, lev=True):
+        i, b = self.index(vid), BUDGETS.index(budget)
+        v, bk = self.vs[i], self.book
+        now = self.current()
+        E = self.eq[i, b]
+        D = np.append(E[self.day_idx][:-1], now[i, b])
+        r = np.diff(np.append(BUDGETS[b], D)) / np.maximum(np.append(BUDGETS[b], D[:-1]), 1)
+        full = np.append(BUDGETS[b], np.append(E, now[i, b]))
+        dd = float((full / np.maximum.accumulate(full) - 1).min())
+        bench = next((k for k, x in enumerate(self.vs) if x.vid == BENCH), None)
+        t = np.append(self.ts, max(int(time.time()) if market_open(time.time()) else 0, int(self.ts[-1]) + 3600))
+        field = self.ranking(budget, lev=lev or v.lev > 1, cat="Vergleich" if v.cat == "Vergleich" else None)
+        rank = next(x for x in field if x["vid"] == vid)
+        sells = bk.sells[i, b]
+        return {"vid": vid, "name": v.title(self.names()), "family": v.f["name"], "fkey": v.family, "cat": v.cat, "desc": v.f["desc"], "lev": v.lev,
+                "custom": v.custom, "tf": v.tf, "params": v.p, "labels": {k: x[0] for k, x in v.f["params"].items()},
+                "budget": budget, "paused": bool(bk.paused[i, b]), "live_from": int(bk.start[i, b]), "rank": rank, "field": len(field),
+                "ts": t.tolist(), "eq": [round(float(x), 2) for x in np.append(E, now[i, b])],
+                "bench": [round(float(x), 2) for x in np.append(self.eq[bench, b], now[bench, b])] if bench is not None and v.vid != BENCH else None,
+                "stats": {"ret": num(now[i, b] / BUDGETS[b] - 1),
+                          "live": num(self.scores(b, "live", "ret", 0, now)[i]),
+                          "sharpe": num(self.scores(b, "all", "sharpe", 0, now)[i]), "drawdown": num(dd),
+                          "vol": num(r.std() * np.sqrt(252)), "win": num(bk.wins[i, b] / sells) if sells else None,
+                          "trades": int(bk.count[i, b]), "fees": num(bk.fees[i, b]), "best_day": num(r.max()), "worst_day": num(r.min())},
+                "budgets": [{"budget": x, "ret": num(now[i, k] / x - 1)} for k, x in enumerate(BUDGETS)],
+                **self.insight(i, b)}
+
+    def trades(self, vid, budget, offset=0, limit=50):
+        i, b, names = self.index(vid), BUDGETS.index(budget), self.names()
+        start = self.book.start[i, b]
+        rows = self.store.q("SELECT ts,sym,side,qty,px,fee,pnl,reason FROM trades WHERE vid=? AND b=? ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+                            (vid, b, limit, offset))
+        total = self.store.q("SELECT COUNT(*) FROM trades WHERE vid=? AND b=?", (vid, b))[0][0]
+        return {"total": total, "rows": [dict(ts=t, sym=s, name=names.get(s, s), side=sd, qty=num(q, 6), px=num(p), fee=f, pnl=num(pl), reason=r, live=bool(t > start))
+                                         for t, s, sd, q, p, f, pl, r in rows]}
+
+    def overview(self, budget, lev=True):
+        b = BUDGETS.index(budget)
+        rk = self.ranking(budget, lev=lev)
+        bots, held = rk, self.ranking(budget, cat="Vergleich")
+        top10 = bots[:10]
+        now = self.current()
+        lead = top10[0]
+        i = self.index(lead["vid"])
+        # Konsens: worin steckt das Geld der zehn Besten?
+        px, m, names = self.prices(), self.m, self.names()
+        weight, who = np.zeros(len(m.syms)), np.zeros(len(m.syms), int)
+        prev = self.prev_close()
+        for x in top10:
+            k = self.index(x["vid"])
+            val = np.nan_to_num(self.book.qty[k, b] * px)
+            weight += val / max(now[k, b], 1) / self.vs[k].lev / len(top10)
+            who += val > 0
+        cons = [{"sym": m.syms[j], "name": names.get(m.syms[j], m.syms[j]), "bots": int(who[j]), "weight": num(weight[j]), "px": num(px[j]), "day": num(px[j] / prev[j] - 1)}
+                for j in np.lexsort((-weight, -who)) if who[j]][:8]
+        bench = next((x for x in held if x["vid"] == BENCH), None)
+        foll = next((x for x in rk if x["vid"] == "follow-63-3"), None)
+        movers = sorted((x for x in bots if x["prev"]), key=lambda x: x["rank"] - x["prev"])
+        ids = [x["vid"] for x in top10]
+        recent = self.store.q(f"SELECT vid,ts,sym,side,qty*px,pnl FROM trades WHERE b=? AND vid IN ({','.join('?' * len(ids))}) ORDER BY ts DESC, id DESC LIMIT 12", (b, *ids))
+        titles = {x["vid"]: (x["name"], x["rank"]) for x in top10}
+        E = self.eq[i, b][self.day_idx]
+        return {"leader": {**lead, **self.insight(i, b), "desc": self.vs[i].f["desc"], "tf": self.vs[i].tf,
+                           "curve": [round(float(x), 2) for x in np.append(E[:-1], now[i, b])], "curve_ts": self.ts[self.day_idx].tolist(),
+                           "bench_curve": [round(float(x), 2) for x in np.append(self.eq[self.index(BENCH), b][self.day_idx][:-1], now[self.index(BENCH), b])] if bench else None,
+                           "live_from": int(self.book.start[i, b])},
+                "top": top10, "consensus": cons, "bench": bench, "follow": foll,
+                "risers": [x for x in movers[:5] if x["rank"] < x["prev"]],
+                "recent": [dict(vid=v, bot=titles[v][0], rank=titles[v][1], ts=t, sym=s, name=names.get(s, s), side=sd, value=num(a), pnl=num(p)) for v, t, s, sd, a, p in recent],
+                "beat": sum(x["ret"] > bench["ret"] for x in bots) if bench else None, "count": len(bots), "total": len(self.vs) * B}
+
+    def matrix(self, lev=True, period="all", metric="ret"):
+        """Beste Strategien je Startbudget im direkten Vergleich."""
+        now, mask, names = self.current(), self.allowed(lev), self.names()
+        S = np.stack([self.scores(b, period, metric, 0, now) for b in range(B)], 1)
+        ranks = np.stack([self.places(S[:, b], mask) for b in range(B)], 1)
+        pick = [i for i in np.argsort(ranks.mean(1)) if mask[i]][:25]
+        return {"budgets": BUDGETS, "rows": [{"vid": self.vs[i].vid, "name": self.vs[i].title(names), "lev": self.vs[i].lev,
+                                              "vals": [num(x) for x in S[i]], "ranks": ranks[i].tolist()} for i in pick],
+                "winners": [{"budget": BUDGETS[b], "vid": self.vs[w].vid, "name": self.vs[w].title(names), "lev": self.vs[w].lev, "val": num(S[w, b])}
+                            for b in range(B) for w in [int(np.argmin(ranks[:, b]))]]}
+
+    def markets(self):
+        m, px, names = self.m, self.prices(), self.names()
+        prev = self.prev_close()
+        holders = (self.book.qty > 0).any(1).sum(0)
+        kinds = {"stock": "Aktie", "etf": "ETF", "safe": "Sicherer Hafen"}
+        back = lambda n: m.dC[-1 - n] if len(m.dC) > n else m.dC[0]
+        return [{"sym": s, "name": names.get(s, s), "kind": kinds[str(m.kinds[j])], "px": num(px[j]), "day": num(px[j] / prev[j] - 1),
+                 "month": num(px[j] / back(21)[j] - 1), "year": num(px[j] / back(252)[j] - 1), "holders": int(holders[j]), "bots": len(self.vs),
+                 "spark": [num(x) for x in m.dC[-60::2, j]]} for j, s in enumerate(m.syms)]
+
+    # ------------------------------------------------------------ Steuerung
+    def later(self, fn):
+        self.jobs.append(fn)
+        self.wake.set()
+
+    def rebuild(self):
+        with self.work:
+            with self.store.tx():
+                for t in ("state", "equity", "trades"):
+                    self.store.q(f"DELETE FROM {t}")
+                self.store.q("DELETE FROM meta WHERE k IN ('cursor','start')")
+                self.store.q("UPDATE splits SET applied=1")
+            with self.lock:
+                self.reset_memory()
+            self.say("signals", "Rechnet neu", 0)
+
+    def pause(self, vid, budget, on):
+        with soon(self.work), self.lock:
+            i, b = self.index(vid), BUDGETS.index(budget)
+            self.book.paused[i, b] = float(on)
+            if on:
+                self.book.pend[i, b] = np.nan
+            else:
+                self.book.fresh[i, b] = 1
+            self.save(i)
+
+    def reset(self, vid, budget):
+        """Diesen einen Bot mit frischem Startgeld ab jetzt neu laufen lassen."""
+        with soon(self.work), self.lock:
+            i, b, bk = self.index(vid), BUDGETS.index(budget), self.book
+            for k in ("fees", "paused", "wins", "sells", "count"):
+                getattr(bk, k)[i, b] = 0
+            bk.cash[i, b], bk.fresh[i, b], bk.start[i, b] = budget, 1, self.ts[-1]
+            bk.qty[i, b], bk.avg[i, b], bk.pend[i, b] = 0, 0, np.nan
+            E = self.eq[i].copy()
+            E[b] = budget
+            with self.store.tx():
+                self.store.q("DELETE FROM trades WHERE vid=? AND b=?", (vid, b))
+                self.store.many("INSERT OR REPLACE INTO equity VALUES(?,?,?)",
+                                [(vid, int(t), E[:, k].astype(np.float32).tobytes()) for k, t in enumerate(self.ts)])
+                self.save(i)
+            self.load_equity()
+
+    def save(self, i):
+        self.store.q("INSERT OR REPLACE INTO state VALUES(?,?)", (self.vs[i].vid, pack(syms=np.array(self.m.syms), **self.book.part(i))))
+
+    def add_variant(self, family, params, lev):
+        if lev not in (1, 2, 3):
+            raise ValueError("Hebel muss 1, 2 oder 3 sein")
+        v = Variant(family, params, lev, True)
+        if v.p.get("wert") and v.p["wert"] != "KORB" and v.p["wert"] not in self.info():
+            raise ValueError("Diesen Wert gibt es nicht in der Werteliste")
+        if any(x.vid == v.vid for x in self.variants()):
+            raise ValueError("Diese Variante gibt es schon")
+        self.store.q("INSERT INTO custom VALUES(?,?,?,?)", (v.vid, family, json.dumps(v.p), v.lev))
+        self.say("replay", "Rechnet neue Variante zurück", 50)
+        self.later(self.catch_up)
+        return v.vid
+
+    def catch_up(self):
+        with self.work:
+            if self.m is not None:
+                self.step(time.time(), True)
+                self.say("ok", "Aktuell", 100)
+
+    def drop_variant(self, vid):
+        if not self.store.q("SELECT 1 FROM custom WHERE vid=?", (vid,)):
+            raise ValueError("Nur eigene Varianten lassen sich löschen")
+        with soon(self.work), self.lock:
+            with self.store.tx():
+                for t in ("custom", "state", "equity", "trades"):
+                    self.store.q(f"DELETE FROM {t} WHERE vid=?", (vid,))
+            keep = [i for i, v in enumerate(self.vs) if v.vid != vid]
+            self.book = Book.join([self.book.part(i) for i in keep])
+            self.vs = [self.vs[i] for i in keep]
+            self.load_equity()
+
+    def configure(self, new):
+        """Einstellungen prüfen und speichern; meldet, ob neu gerechnet werden muss."""
+        c = dict(self.cfg)
+        num_rules = {"months": (1, 23), "fee": (0, 50), "spread": (0, 20), "rate": (0, 30)}
+        for k, v in new.items():
+            if k in num_rules:
+                lo, hi = num_rules[k]
+                v = float(v)
+                if not lo <= v <= hi:
+                    raise ValueError(f"Wert außerhalb von {lo} bis {hi}")
+                c[k] = int(v) if k == "months" else v
+            elif k in ("leverage", "push_on"):
+                c[k] = bool(v)
+            elif k == "push_url":
+                if v and not push.valid(str(v)):
+                    raise ValueError("Die Adresse sieht so aus: https://ntfy.sh/mein-geheimer-name")
+                c[k] = str(v)
+            elif k == "push_budget":
+                if v not in BUDGETS:
+                    raise ValueError("Unbekanntes Budget")
+                c[k] = v
+            elif k == "off":
+                known = {s for s, *_ in UNIVERSE}
+                c[k] = [s for s in v if s in known and s != BENCHMARK]
+            elif k == "extra":
+                ex = []
+                for e in v:
+                    sym = str(e["sym"]).strip().upper()
+                    if not sym or len(sym) > 15 or not all(ch.isalnum() or ch in ".-" for ch in sym):
+                        raise ValueError("Ungültiges Kürzel")
+                    if sym in {s for s, *_ in UNIVERSE}:
+                        raise ValueError(f"{sym} ist schon in der Liste")
+                    ex.append({"sym": sym, "name": str(e.get("name") or sym)[:40], "kind": e["kind"] if e.get("kind") in ("stock", "etf", "safe") else "stock"})
+                c[k] = ex
+        if c["push_on"] and not c["push_url"]:
+            raise ValueError("Für Mitteilungen fehlt noch die ntfy-Adresse")
+        dirty = any(c[k] != self.cfg[k] for k in ("months", "fee", "spread", "rate", "off", "extra"))
+        self.cfg = c
+        self.store.set("settings", c)
+        return dirty
+
+    # ------------------------------------------------------------ Mitteilungen
+    def notify(self, before, rows):
+        if not (self.cfg["push_on"] and self.cfg["push_url"]):
+            return
+        try:
+            vid, budget = self.leader_id(), self.cfg["push_budget"]
+            i, b = self.index(vid), BUDGETS.index(budget)
+            name, lines = self.vs[i].title(self.names()) + (f" {self.vs[i].lev}×" if self.vs[i].lev > 1 else ""), []
+            if before and before != vid:
+                lines.append(f"Neuer Spitzenreiter: {name}")
+            for o in self.insight(i, b)["orders"]:
+                lines.append(f"{'Kauft' if o['side'] == 'B' else 'Verkauft'} {o['name']} für {o['value']:,.0f} €".replace(",", "."))
+            if lines and rows:
+                push.send(self.cfg["push_url"], f"Platz 1: {name}", "\n".join(lines))
+        except Exception as e:
+            log.warning("Mitteilung fehlgeschlagen: %s", e)
+
+
+def num(x, digits=4):
+    """JSON kennt kein NaN."""
+    if x is None:
+        return None
+    x = float(x)
+    return round(x, digits) if np.isfinite(x) else None
