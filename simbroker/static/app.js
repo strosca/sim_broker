@@ -34,7 +34,7 @@ const when = (t, long) => new Date(t * 1000).toLocaleString("de-DE", long ? { ti
 const BUDGETS = [1000, 2000, 3000, 5000, 7500, 10000, 15000, 20000, 30000, 50000];
 const state = {
   budget: BUDGETS.includes(+localStorage.budget) ? +localStorage.budget : 10000,
-  lev: localStorage.lev !== "0", period: "all", metric: "ret", cat: "", cmp: "1", view: "list", find: "", win: null, busy: false,
+  lev: localStorage.hebel === "1", period: "all", metric: "ret", cat: "", cmp: "1", view: "list", find: "", win: null, busy: false,
 };
 const save = (k, v) => { state[k] = v; localStorage[k] = v === true ? "1" : v === false ? "0" : v; };
 
@@ -75,7 +75,8 @@ function chips(items, value, pick, flat) {
 }
 const budgetChips = () => chips(BUDGETS.map((b) => [b, kilo(b)]), state.budget, (b) => { save("budget", b); draw(); });
 const toggle = (text, on, fn) => h("label.switch", null, h("input", { type: "checkbox", role: "switch", checked: on, onchange: (e) => fn(e.target.checked) }), text);
-const levToggle = () => toggle("Hebel", state.lev, (v) => { save("lev", v); draw(); });
+const setLev = (v) => { state.lev = v; localStorage.hebel = v ? "1" : "0"; };
+const levToggle = () => toggle("Hebel", state.lev, (v) => { setLev(v); draw(); });
 const tag = (x) => x.lev > 1 && h("span.tag", { title: "Hebel" }, x.lev + "×");
 
 function move(x) {
@@ -189,6 +190,7 @@ async function pageHome() {
       h("div", { style: "min-width:0" },
         h("div.dim", null, `Platz 1 mit ${eur(state.budget, 0)} Startbudget`),
         h("a.who", { href: botLink(L.vid) }, L.name, tag(L)),
+        state.lev && (L.lev > 1 ? h("div.lev-note", null, `Hebel an: Platz 1 ist ein Bot mit ${L.lev}× Hebel.`) : d.best_lev && h("a.lev-note", { href: botLink(d.best_lev.vid) }, "Auch mit Hebel-Bots bleibt dieser Bot vorn, er selbst hat keinen Hebel. Bester Hebel-Bot: ", h("b", null, `${d.best_lev.name} ${d.best_lev.lev}×`), ` auf Platz ${d.best_lev.rank} mit `, h("b." + tone(d.best_lev.ret), null, pct(d.best_lev.ret)))),
         h("div.big", null, eur(L.equity)),
         explorer({ vid: L.vid, name: "Dieser Bot", ts: L.curve_ts, eq: L.curve, bench: L.bench_curve, live: L.live_from, budget: state.budget, height: innerWidth > 1080 ? 300 : 250 })),
       h("div.card.panel", null, h("h2", null, "Jetzt im Blick"), insight(L, true))),
@@ -474,7 +476,7 @@ async function pageSettings() {
     h("section.card", null, h("h2", null, "Aktien und ETFs"), h("p.dim.small", { style: "margin-bottom:6px" }, "Änderungen gelten nach dem Neurechnen. Eigene Werte brauchen das Yahoo-Kürzel einer Notierung in Euro."), seek, list,
       h("div.actions", { style: "margin:14px 0" }, sym, sname, kind, h("button.btn", { type: "button", onclick: () => { const v = sym.value.trim().toUpperCase(); if (!v) return toast("Bitte ein Kürzel eingeben"); form.extra.push({ sym: v, name: sname.value.trim() || v, kind: kind.value }); sym.value = sname.value = ""; fillSyms(); } }, "Hinzufügen")),
       h("button.btn.main", { type: "button", onclick: ask("Wirklich alles neu rechnen?", apply) }, "Speichern und neu rechnen")),
-    h("section.card", null, h("h2", null, "Darstellung"), field("Heller Modus", toggle("", document.documentElement.dataset.theme === "light", (on) => { localStorage.theme = document.documentElement.dataset.theme = on ? "light" : "dark"; themeColor(); })), field("Hebel-Bots anzeigen", toggle("", state.lev, (v) => { save("lev", v); api("settings", { leverage: v }).catch((e) => toast(e.message)); }))))];
+    h("section.card", null, h("h2", null, "Darstellung"), field("Heller Modus", toggle("", document.documentElement.dataset.theme === "light", (on) => { localStorage.theme = document.documentElement.dataset.theme = on ? "light" : "dark"; themeColor(); })), field("Hebel-Bots anzeigen", toggle("", state.lev, (v) => { setLev(v); api("settings", { leverage: v }).catch((e) => toast(e.message)); }))))];
 }
 
 // ---------------------------------------------------------------- Ablauf

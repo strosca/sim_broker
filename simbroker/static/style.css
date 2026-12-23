@@ -35,7 +35,7 @@ svg{display:block}
 #nav .state{margin-top:auto;padding:0 12px;font-size:13px;color:var(--ink2)}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-right:7px}
 .dot.live{background:var(--up)}
-#shell{margin-left:212px;padding:26px 34px 60px}
+#shell{overflow-x:clip;margin-left:212px;padding:26px 34px 60px}
 main{max-width:1240px;margin:0 auto;transition:opacity .15s}
 main.busy{opacity:.55}
 #banner{max-width:1240px;margin:0 auto 18px;background:var(--card);border-radius:12px;padding:13px 16px;font-size:14px}
@@ -70,6 +70,7 @@ input[type=range]{accent-color:var(--accent);width:100%}
 /* Übersicht */
 .hero{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(300px,1fr);gap:34px;margin-bottom:38px}
 .hero .who{display:flex;align-items:center;gap:9px;font-size:17px;font-weight:650;margin-top:3px;flex-wrap:wrap}
+.lev-note{display:block;background:var(--card);border-radius:12px;padding:10px 13px;margin-top:10px;font-size:14px}
 .big{font-size:44px;font-weight:700;letter-spacing:-.035em;line-height:1.1;margin:8px 0 3px}
 .delta{font-weight:600}
 .card{background:var(--card);border-radius:16px;padding:18px}
@@ -77,7 +78,7 @@ input[type=range]{accent-color:var(--accent);width:100%}
 .panel h3{margin:16px 0 3px}
 .panel h2+h3{margin-top:0}
 .cols{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(300px,1fr);gap:34px;align-items:start}
-.stack{display:grid;gap:18px;min-width:0}
+.stack{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;min-width:0}
 .title-row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:8px}
 .more{color:var(--accent);font-weight:600;font-size:14px}
 .line{display:flex;align-items:center;gap:12px;padding:9px 0;min-width:0}
@@ -149,7 +150,7 @@ dl{margin:0}
 .part .track i{position:absolute;top:0;bottom:0}
 
 /* Einstellungen */
-.settings{display:grid;gap:18px;max-width:760px}
+.settings{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;max-width:760px}
 .field{display:grid;grid-template-columns:1fr auto;gap:6px 18px;align-items:center;padding:12px 0}
 .field+.field{border-top:1px solid var(--line)}
 .field .hint{grid-column:1/-1;font-size:13px;color:var(--ink2)}
