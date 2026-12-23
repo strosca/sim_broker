@@ -19,7 +19,7 @@ from .strategies import Signal, Variant, compute, defaults
 from .universe import BENCHMARK, BUDGETS, UNIVERSE
 
 log = logging.getLogger("service")
-SETTINGS = {"months": 12, "fee": 1.0, "spread": 1.0, "rate": 6.0, "leverage": True,
+SETTINGS = {"months": 12, "fee": 1.0, "spread": 1.0, "rate": 6.0, "leverage": False,
             "push_on": False, "push_url": "", "push_budget": 10000, "extra": [], "off": []}
 POLL = 900
 B = len(BUDGETS)
@@ -622,7 +622,7 @@ class Service:
                            "curve": [round(float(x), 2) for x in np.append(E[:-1], now[i, b])], "curve_ts": self.ts[self.day_idx].tolist(),
                            "bench_curve": [round(float(x), 2) for x in np.append(self.eq[self.index(BENCH), b][self.day_idx][:-1], now[self.index(BENCH), b])] if bench else None,
                            "live_from": int(self.book.start[i, b])},
-                "top": top10, "consensus": cons, "bench": bench, "follow": foll,
+                "best_lev": next((x for x in bots if x["lev"] > 1), None), "top": top10, "consensus": cons, "bench": bench, "follow": foll,
                 "risers": [x for x in movers[:5] if x["rank"] < x["prev"]],
                 "recent": [dict(vid=v, bot=titles[v][0], rank=titles[v][1], ts=t, sym=s, name=names.get(s, s), side=sd, value=num(a), pnl=num(p)) for v, t, s, sd, a, p in recent],
                 "beat": sum(x["ret"] > bench["ret"] for x in bots) if bench else None, "count": len(bots), "total": len(self.vs) * B}
