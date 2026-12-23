@@ -46,6 +46,18 @@ def market_open(now):
     return d.weekday() < 5 and at(d.toordinal(), 9) <= now < at(d.toordinal(), 17, 35)
 
 
+def last_done(now):
+    """Zeitpunkt, zu dem zuletzt eine Stundenkerze fertig wurde."""
+    base = int(now) - int(now) % HOUR
+    for k in range(1, -100, -1):
+        d = local(base + k * HOUR)
+        if d.weekday() < 5 and 9 <= d.hour <= 17:
+            done = min(base + (k + 1) * HOUR, at(d.toordinal(), 17, 35)) + DELAY
+            if done <= now:
+                return done
+    return 0
+
+
 class Refused(Exception):
     """Der Kursdienst weist diesen Anschluss gerade komplett ab; weitere Abrufe wären zwecklos."""
 
@@ -121,7 +133,9 @@ class Feed:
         self.errors = {}
         self.titles = store.get("titles", {})  # wie Yahoo den Wert nennt
         self.skip = {}   # Kürzel: Tag, an dem es ausgefallen ist
-        self.fetched = {}
+        # Beides übersteht einen Neustart, damit ein Update nicht alles neu abruft
+        self.fetched = store.get("fetched", {})  # Kürzel: Zeitpunkt des letzten Abrufs
+        self.dailies = store.get("dailies", {})  # Kürzel: Tag der letzten Tageshistorie
 
     def _events(self, sym, divs, splits):
         first = not self.s.q("SELECT 1 FROM bars_h WHERE sym=? LIMIT 1", (sym,))
@@ -164,15 +178,32 @@ class Feed:
                         [(sym, day_of(ts), h * f, l * f, c * f) for ts, o, h, l, c, f in bars])
             self.s.many("INSERT OR REPLACE INTO divs VALUES(?,?,?)", [(sym, d, a) for d, a in divs])
 
-    def refresh(self, syms, daily=False, progress=lambda i, n, s: None, resume=0):
-        """Stundenkurse nachladen; daily=True holt auch die Tageshistorie neu.
+    def save(self):
+        for k in ("quotes", "titles", "fetched", "dailies"):
+            self.s.set(k, getattr(self, k))
 
-        resume: Werte überspringen, die vor weniger als so vielen Sekunden geladen wurden.
+    def refresh(self, syms, daily=False, progress=lambda i, n, s: None, since=None):
+        """Stundenkurse nachladen, auf Wunsch samt Tageshistorie.
+
+        daily: True holt sie immer, None nur einmal je Handelstag.
+        since: Werte überspringen, die seit diesem Zeitpunkt schon geladen wurden.
         """
+        try:
+            self._refresh(syms, daily, progress, since)
+        finally:
+            self.save()
+
+    def _refresh(self, syms, daily, progress, since):
         now, today = time.time(), day_of(time.time())
+        trading_day = today - max(0, local(now).weekday() - 4)  # am Wochenende gilt der Freitag
+        loaded = 0
         for i, sym in enumerate(syms):
-            if self.skip.get(sym) == today or now - self.fetched.get(sym, 0) < resume:
+            stale = daily or daily is None and self.dailies.get(sym, 0) < trading_day
+            if self.skip.get(sym) == today or since is not None and not stale and self.fetched.get(sym, 0) >= since:
                 continue
+            loaded += 1
+            if loaded % 20 == 0:
+                self.save()
             progress(i, len(syms), sym)
             try:
                 last = self.s.q("SELECT MAX(ts) FROM bars_h WHERE sym=?", (sym,))[0][0]
@@ -181,8 +212,9 @@ class Feed:
                 if fresh:  # Yahoo hat die Historie rückwirkend angepasst: komplett neu laden
                     self._hourly(sym, MAX_HOURLY_DAYS)
                     self.s.many("INSERT OR REPLACE INTO splits VALUES(?,?,?,?)", fresh)
-                if daily or last is None or fresh:
+                if stale or last is None or fresh:
                     self._daily(sym)
+                    self.dailies[sym] = today
                 self.errors.pop(sym, None)
                 self.fetched[sym] = time.time()
             except Refused:
@@ -193,8 +225,6 @@ class Feed:
             except Exception as e:  # ein defekter Ticker darf die anderen nicht aufhalten
                 log.warning("Kursabruf: %s", e)
                 self.errors[sym] = str(e)
-        self.s.set("quotes", self.quotes)
-        self.s.set("titles", self.titles)
 
 
 def _ffill(a):
