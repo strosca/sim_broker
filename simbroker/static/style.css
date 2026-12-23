@@ -171,6 +171,7 @@ dl{margin:0}
   .btn,.chips button{min-height:40px}
   .chips.flat button{min-height:36px}
   .matrix td:first-child{max-width:150px}
+  .winners{grid-template-columns:1fr 1fr}
   .hero{margin-bottom:30px}
   .chart.full{margin:0 -18px}
 }

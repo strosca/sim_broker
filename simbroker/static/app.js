@@ -97,7 +97,7 @@ function rankRow(x) {
   return h("a.rank", { href: botLink(x.vid) },
     h("span.pos", null, String(x.rank)), move(x),
     h("span", { style: "min-width:0" }, h("span.name-row", null, h("span.name", null, x.name), tag(x), x.paused && h("span.tag", null, "Pause")),
-      h("span.small.dim.cut", { style: "display:block" }, [x.cat, best, x.days10 > 0 && `${x.days10} Tage in den Top 10`].filter(Boolean).join(" · "))),
+      h("span.small.dim.cut", { style: "display:block" }, [x.cat, !x.part && best, !x.part && x.days10 > 0 && `${x.days10} Tage in den Top 10`].filter(Boolean).join(" · "))),
     spark(x.spark),
     h("span.num.ret." + tone(x.ret), null, state.metric === "sharpe" && x.byRisk ? h("span", null, N2.format(x.score), h("span.small.dim", { style: "display:block;font-weight:500" }, pct(x.ret))) : pct(x.ret)),
     h("span.num.eq", null, eur(x.equity, 0)));
@@ -235,6 +235,7 @@ async function pageCharts() {
   }
   const rows = await api(`ranking?budget=${state.budget}&${q}&cmp=${state.cmp}&cat=${encodeURIComponent(state.cat)}`);
   if (state.metric === "sharpe") rows.forEach((x) => (x.byRisk = true));
+  if (state.metric !== "ret" || state.period !== "all") rows.forEach((x) => (x.part = true)); // Bestplätze gelten für die Gesamtrendite
   const list = h("div"), cats = ["Momentum", "Trend", "Rücksetzer", "Faktoren", "Lernend", "Saison", "Stundentakt", "Meta", "Vergleich"];
   const fill = () => {
     const f = state.find.toLowerCase(), hit = rows.filter((x) => (x.name + " " + x.cat + " " + x.family).toLowerCase().includes(f));
@@ -374,7 +375,7 @@ async function pageSettings() {
       h("p.small.dim", { style: "margin:10px 0 12px" }, "Beim Neurechnen beginnen alle Bots von vorn. Die bisherigen Live-Ergebnisse werden dabei ersetzt.", c.live_since ? ` Letzte verarbeitete Kerze: ${when(c.live_since, true)}.` : ""),
       h("button.btn.main", { type: "button", onclick: ask("Wirklich alles neu rechnen?", apply) }, "Speichern und neu rechnen")),
     h("section.card", { id: "variante" }, h("h2", null, "Eigene Variante"), h("select.wide", { "aria-label": "Strategie", onchange: (e) => { draft.family = e.target.value; draft.params = {}; drawForm(); } }, Object.entries(c.families).map(([k, f]) => h("option", { value: k, selected: k === draft.family }, f.name))), h("div", { style: "height:10px" }), desc, grid,
-      h("button.btn.main", { type: "button", onclick: act(async () => { const r = await api("variant", draft); toast("Variante wird zurückgerechnet"); state.await = r.vid; tick(); }) }, "Mit allen Budgets starten"),
+      h("button.btn.main", { type: "button", onclick: act(async () => { const r = await api("variant", draft); toast("Variante wird zurückgerechnet"); state.await = r.vid; state.awaitFrom = status.version; tick(); }) }, "Mit allen Budgets starten"),
       c.custom.length > 0 && h("div", { style: "margin-top:16px" }, h("h3", null, "Deine Varianten"), c.custom.map((x) => h("a.line", { href: botLink(x.vid) }, h("div.grow.name-row", null, x.name, tag(x)))))),
     h("section.card", null, h("h2", null, "Mitteilungen aufs iPhone"), h("p.dim.small", null, "Meldet neue Orders des Spitzenreiters und Wechsel auf Platz 1. Dafür die kostenlose App ntfy laden, dort einen schwer zu erratenden Namen abonnieren und ihn hier eintragen."),
       field("Mitteilungen senden", h("label.switch", null, pushOn)), field("Spitzenreiter mit Startbudget", pb), h("div", { style: "margin:6px 0 12px" }, url),
@@ -426,7 +427,7 @@ async function tick() {
     b.className = st.phase === "error" ? "err" : "";
     if (busy) b.replaceChildren(st.text, st.phase === "error" ? "" : h("div.bar", null, h("i", { style: `width:${st.pct}%` })));
     $("#nav .state").replaceChildren(h("span.dot" + (st.open ? ".live" : "")), st.open ? "Börse offen" : "Börse geschlossen", st.asof ? h("div", null, "Kurse von " + when(st.asof, true)) : "");
-    if (state.await && !busy && was.version !== st.version) { const v = state.await; state.await = null; location.hash = botLink(v); }
+    if (state.await && !busy && state.awaitFrom !== st.version) { const v = state.await; state.await = null; location.hash = botLink(v); }
     else if (page !== "settings" && (was.version !== undefined && was.version !== st.version || was.ready !== st.ready && was.ready !== undefined || route === null && st.ready || st.open && Date.now() - lastData > 60000)) draw();
   } catch { busy = true; }
   timer = setTimeout(tick, busy ? 2000 : 10000);
