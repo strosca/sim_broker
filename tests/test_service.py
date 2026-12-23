@@ -199,6 +199,26 @@ class ServiceTest(Base):
         for v in s.vs:
             json.dumps([s.detail(v.vid, 1000), s.trades(v.vid, 1000)], allow_nan=False)
 
+    def test_2_period_explains_the_gain(self):
+        """Die Beiträge der Werte ergeben zusammen genau die Veränderung des Kapitals."""
+        s = self.s
+        n = len(s.ts)
+        for v in s.vs:
+            for a, z in ((None, None), (None, n // 3), (n // 4, n // 2), (n // 2, None), (n - 2, None)):
+                p = s.period(v.vid, 5000, int(s.ts[a]) if a else 0, int(s.ts[z]) if z else None)
+                total = sum(x["gain"] for x in p["parts"])
+                if v.lev == 1:
+                    self.assertAlmostEqual(total, p["gain"], delta=0.05, msg=(v.vid, a, z))
+                else:
+                    self.assertLessEqual(p["interest"], 0.05)
+                self.assertEqual(p["trades"], s.trades(v.vid, 5000, start=int(s.ts[a]) if a else 0, end=int(s.ts[z]) if z else None)["total"])
+                json.dumps(p, allow_nan=False)
+        whole = s.period(s.vs[20].vid, 5000)
+        i = 20
+        self.assertAlmostEqual(whole["end"], s.current()[i, 3], places=2)
+        with self.assertRaises(ValueError):
+            s.period(s.vs[20].vid, 5000, int(s.ts[50]), int(s.ts[10]))
+
     def test_3_restart_keeps_state(self):
         a = self.s.current()
         other = Service(self.s.home, self.y)
@@ -240,6 +260,8 @@ class ServiceTest(Base):
         s.cycle(cls.now, False)
         self.assertAlmostEqual(s.book.qty[i, 5, j] / q, 4, places=6)
         self.assertLess(abs(s.current()[i, 5] / eq - 1), 0.1)
+        p = s.period("hold-EUNL.DE", 10000)
+        self.assertAlmostEqual(sum(x["gain"] for x in p["parts"]), p["gain"], delta=0.05)
 
     def test_6_move_storage(self):
         s = self.s

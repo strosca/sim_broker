@@ -102,7 +102,9 @@ class Handler(BaseHTTPRequestHandler):
             elif what == "bot":
                 out = s.detail(a["vid"], budget, lev)
             elif what == "trades":
-                out = s.trades(a["vid"], budget, max(0, int(a.get("offset", 0))))
+                out = s.trades(a["vid"], budget, max(0, int(a.get("offset", 0))), start=int(a.get("from", 0)), end=int(a["to"]) if a.get("to") else None)
+            elif what == "period":
+                out = s.period(a["vid"], budget, int(a.get("from", 0)), int(a["to"]) if a.get("to") else None)
             elif what == "markets":
                 out = s.markets()
             else:
