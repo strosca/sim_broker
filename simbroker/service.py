@@ -285,6 +285,8 @@ class Service:
 
         syms = np.array(m.syms)
         with self.store.tx():
+            for s, r in self.store.q("SELECT sym, ratio FROM splits WHERE applied=0"):  # alte Trades in neue Stückzahlen umrechnen
+                self.store.q("UPDATE trades SET qty=qty*?, px=px/? WHERE sym=? AND ts<=?", (r, r, s, cur["ts"] if cur else 0))
             self.store.many("INSERT OR REPLACE INTO equity VALUES(?,?,?)", rows)
             self.store.many("INSERT INTO trades(vid,b,ts,sym,side,qty,px,fee,pnl,reason) VALUES(?,?,?,?,?,?,?,?,?,?)", trades)
             self.store.many("INSERT OR REPLACE INTO state VALUES(?,?)", [(k, pack(syms=syms, **p)) for k, p in parts.items()])
@@ -496,13 +498,98 @@ class Service:
                 "budgets": [{"budget": x, "ret": num(now[i, k] / x - 1)} for k, x in enumerate(BUDGETS)],
                 **self.insight(i, b)}
 
-    def trades(self, vid, budget, offset=0, limit=50):
+    def period(self, vid, budget, start=0, end=None):
+        """Was in einem Zeitraum Gewinn oder Verlust gebracht hat, aufgeteilt nach Werten.
+
+        start: Schlusskurs dieser Kerze ist der Ausgangspunkt, 0 heißt ab Startbudget.
+        end: letzte Kerze des Zeitraums, None heißt bis jetzt.
+        """
+        i, b = self.index(vid), BUDGETS.index(budget)
+        a = int(np.searchsorted(self.ts, start, "right")) - 1 if start else -1
+        z = len(self.ts) - 1 if end is None else int(np.searchsorted(self.ts, end, "right")) - 1
+        if z < a or z < 0:
+            raise ValueError("Der Zeitraum ist leer")
+        rows = self.store.q("SELECT ts,sym,side,qty,px,fee FROM trades WHERE vid=? AND b=? AND ts<=? ORDER BY ts, id", (vid, b, int(self.ts[z])))
+        parts, eq0, eq1 = self.contributions(i, b, rows, a, z, end is None)
+        names, base = self.names(), max(eq0, 1)
+        E = np.append(eq0, self.eq[i, b, a + 1:z + 1])
+        if end is None:
+            E[-1] = eq1
+        # Tagesveränderungen im Zeitraum, dazu der Wert, der den Tag geprägt hat
+        idx = self.day_idx[(self.day_idx > a) & (self.day_idx < z)]
+        cut = np.concatenate([[a], idx, [z]]).astype(int) if z > a else np.array([a], int)
+        D = E[cut - a]
+        r = np.diff(D) / np.maximum(D[:-1], 1)
+
+        def day(k):
+            p, _, _ = self.contributions(i, b, rows, int(cut[k]), int(cut[k + 1]), end is None and cut[k + 1] == z)
+            lead = (max if r[k] > 0 else min)(p, key=lambda s: p[s][0]) if p else None
+            return {"ts": int(self.ts[cut[k + 1]]), "ret": num(r[k]), "name": names.get(lead, lead)}
+        days = [day(int(k)) for k in (r.argmax(), r.argmin())] if len(r) > 1 else [None, None]
+        bench = next((k for k, x in enumerate(self.vs) if x.vid == BENCH), None)
+        lo = self.ts[a] if a >= 0 else 0
+        inside = [t for t in rows if t[0] > lo]
+        out = {"from": int(lo) or None, "to": int(self.ts[z]), "start": num(eq0), "end": num(eq1), "gain": num(eq1 - eq0), "ret": num(eq1 / base - 1),
+               "trades": len(inside), "fees": num(sum(t[5] for t in inside)),
+               "best_day": days[0] if days[0] and days[0]["ret"] > 0 else None, "worst_day": days[1] if days[1] and days[1]["ret"] < 0 else None,
+               "parts": [{"sym": s, "name": names.get(s, s), "gain": num(g), "points": num(g / base), "trades": n, "held": h}
+                         for s, (g, n, h) in sorted(parts.items(), key=lambda kv: -kv[1][0])],
+               "interest": num(eq1 - eq0 - sum(p[0] for p in parts.values())) if self.vs[i].lev > 1 else None, "bench": None}
+        if bench is not None and self.vs[i].vid != BENCH:
+            b0 = budget if a < 0 else self.eq[bench, b, a]
+            b1 = self.current()[bench, b] if end is None else self.eq[bench, b, z]
+            out["bench"] = num(b1 / b0 - 1)
+        return out
+
+    def contributions(self, i, b, rows, a, z, now):
+        """Gewinn je Wert zwischen Kerze a und z: Wertänderung, Käufe, Verkäufe, Gebühren, Dividenden."""
+        m, last = self.m, {}
+        lo = int(self.ts[a]) if a >= 0 else 0
+        hi = int(self.ts[z])
+        row = lambda k: int(np.searchsorted(m.ts, self.ts[k], "right")) - 1
+        px0, px1 = (m.C[row(a)] if a >= 0 else None), (self.prices() if now else m.C[row(z)])
+        d0, d1 = day_of(lo) if lo else day_of(int(self.ts[0])) - 1, day_of(hi)
+        divs = {}
+        for d, items in m.divs.items():
+            if d0 < d <= d1:
+                for col, amt in items:
+                    divs.setdefault(m.syms[col], []).append((at(int(d), 0), amt))
+        flow, held0, held1, count, paid = {}, {}, {}, {}, {}
+        by = {}
+        for t in rows:
+            if t[0] <= hi:
+                by.setdefault(t[1], []).append(t)
+        for sym, ts in by.items():
+            for t, _, side, q, px, fee in ts:
+                k = 1 if side == "B" else -1
+                held1[sym] = held1.get(sym, 0) + k * q
+                last[sym] = px
+                if t <= lo:
+                    held0[sym] = held0.get(sym, 0) + k * q
+                else:
+                    flow[sym] = flow.get(sym, 0) - k * q * px - fee
+                    count[sym] = count.get(sym, 0) + 1
+            for t, amt in divs.get(sym, ()):
+                paid[sym] = paid.get(sym, 0) + amt * sum(q if sd == "B" else -q for u, _, sd, q, _, _ in ts if u < t)
+        out = {}
+        for sym in by:
+            j = m.col.get(sym)
+            val = lambda q, px: 0 if abs(q) < 1e-9 else q * float(px[j] if j is not None else last[sym])
+            q0, q1 = held0.get(sym, 0), held1.get(sym, 0)
+            if abs(q0) > 1e-9 or sym in count:
+                g = val(q1, px1) - (val(q0, px0) if a >= 0 else 0) + flow.get(sym, 0) + paid.get(sym, 0)
+                out[sym] = (g, count.get(sym, 0), bool(q1 > 1e-9))
+        eq0 = float(self.eq[i, b, a]) if a >= 0 else float(BUDGETS[b])
+        eq1 = float(self.current()[i, b]) if now else float(self.eq[i, b, z])
+        return out, eq0, eq1
+
+    def trades(self, vid, budget, offset=0, limit=50, start=0, end=None):
         i, b, names = self.index(vid), BUDGETS.index(budget), self.names()
-        start = self.book.start[i, b]
-        rows = self.store.q("SELECT ts,sym,side,qty,px,fee,pnl,reason FROM trades WHERE vid=? AND b=? ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
-                            (vid, b, limit, offset))
-        total = self.store.q("SELECT COUNT(*) FROM trades WHERE vid=? AND b=?", (vid, b))[0][0]
-        return {"total": total, "rows": [dict(ts=t, sym=s, name=names.get(s, s), side=sd, qty=num(q, 6), px=num(p), fee=f, pnl=num(pl), reason=r, live=bool(t > start))
+        live, span = self.book.start[i, b], (vid, b, start, end or 1 << 60)
+        rows = self.store.q("SELECT ts,sym,side,qty,px,fee,pnl,reason FROM trades WHERE vid=? AND b=? AND ts>? AND ts<=? ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+                            (*span, limit, offset))
+        total = self.store.q("SELECT COUNT(*) FROM trades WHERE vid=? AND b=? AND ts>? AND ts<=?", span)[0][0]
+        return {"total": total, "rows": [dict(ts=t, sym=s, name=names.get(s, s), side=sd, qty=num(q, 6), px=num(p), fee=f, pnl=num(pl), reason=r, live=bool(t > live))
                                          for t, s, sd, q, p, f, pl, r in rows]}
 
     def overview(self, budget, lev=True):
