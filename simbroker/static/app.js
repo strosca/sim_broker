@@ -310,9 +310,10 @@ async function pageMarket() {
   const rows = await api("markets"), body = h("tbody");
   let sort = "day", dir = -1;
   const cols = [["name", "Wert"], ["px", "Kurs"], ["day", "Heute"], ["month", "1 Monat"], ["year", "1 Jahr"], ["holders", "Strategien"]];
-  const fill = () => body.replaceChildren(...[...rows].sort((a, b) => dir * (sort === "name" ? b.name.localeCompare(a.name) : (a[sort] ?? -1e9) - (b[sort] ?? -1e9))).map((x) => h("tr", null, h("td", null, h("b", null, x.name), h("div.small.dim", null, x.kind)), h("td.num", null, eur(x.px)), h("td.num." + tone(x.day), null, pct(x.day)), h("td.num." + tone(x.month), null, pct(x.month)), h("td.num." + tone(x.year), null, pct(x.year)), h("td.num", { title: "Strategien, die diesen Wert gerade halten" }, `${x.holders} von ${x.bots}`), h("td.desk", null, spark(x.spark.filter((v) => v != null))))));
+  let needle = "";
+  const fill = () => body.replaceChildren(...rows.filter((x) => (x.name + " " + x.sym).toLowerCase().includes(needle)).sort((a, b) => dir * (sort === "name" ? b.name.localeCompare(a.name) : (a[sort] ?? -1e9) - (b[sort] ?? -1e9))).map((x) => h("tr", null, h("td", null, h("b", null, x.name), h("div.small.dim", null, x.kind)), h("td.num", null, eur(x.px)), h("td.num." + tone(x.day), null, pct(x.day)), h("td.num." + tone(x.month), null, pct(x.month)), h("td.num." + tone(x.year), null, pct(x.year)), h("td.num", { title: "Strategien, die diesen Wert gerade halten" }, `${x.holders} von ${x.bots}`), h("td.desk", null, spark(x.spark.filter((v) => v != null))))));
   fill();
-  return [h("div.head", null, h("h1", null, "Märkte")), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, cols.map(([k, t], i) => h("th" + (i ? ".num" : ""), null, h("button", { type: "button", style: "font-weight:600", onclick: () => { dir = sort === k ? -dir : -1; sort = k; fill(); } }, t))), h("th.desk"))), body))];
+  return [h("div.head", null, h("h1", null, "Märkte"), h("input", { type: "search", placeholder: "Suchen", "aria-label": "Werte suchen", oninput: (e) => { needle = e.target.value.trim().toLowerCase(); fill(); } })), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, cols.map(([k, t], i) => h("th" + (i ? ".num" : ""), null, h("button", { type: "button", style: "font-weight:600", onclick: () => { dir = sort === k ? -dir : -1; sort = k; fill(); } }, t))), h("th.desk"))), body))];
 }
 
 const OPTIONS = { takt: { 1: "täglich", 5: "wöchentlich", 21: "monatlich" }, pool: { alle: "Aktien und ETFs", aktien: "nur Aktien", etf: "nur ETFs" }, risiko: { 0: "nein", 1: "ja" } };
@@ -359,13 +360,29 @@ async function pageSettings() {
   // Werte
   const sym = h("input", { type: "text", placeholder: "Kürzel, z. B. BAYN.DE", "aria-label": "Yahoo-Kürzel" }), sname = h("input", { type: "text", placeholder: "Name", "aria-label": "Name" });
   const kind = h("select", { "aria-label": "Art" }, [["stock", "Aktie"], ["etf", "ETF"], ["safe", "Sicherer Hafen"]].map(([v, t]) => h("option", { value: v }, t)));
-  const list = h("div.syms"), fillSyms = () => list.replaceChildren(...[...c.universe, ...form.extra].map((x) => {
+  let needle = "";
+  // Heißt der Wert bei Yahoo ganz anders, ist vielleicht das Kürzel falsch
+  const words = (t) => t.toLowerCase().normalize("NFD").replace(/[^a-z0-9 ]/g, " ").split(" ").filter((w) => w.length > 2);
+  const odd = (x) => x.kind === "stock" && x.title && words(x.name).length && !words(x.name).some((w) => words(x.title).some((q) => q.startsWith(w) || w.startsWith(q)));
+  const symRow = (x) => {
     const own = form.extra.includes(x), bad = c.errors[x.sym];
-    return h("div.line", null, h("div.grow", null, h("div.cut", null, x.name), h("div.small.cut." + (bad ? "down" : "dim"), { title: bad || "" }, bad ? "keine Kurse" : x.sym)),
+    return h("div.line", null, h("div.grow", null, h("div.cut", null, x.name), h("div.small.cut." + (bad ? "down" : "dim"), { title: bad || x.title || "" }, bad ? bad : odd(x) ? `${x.sym}, bei Yahoo: ${x.title}` : x.sym)),
       own ? h("button.more", { type: "button", onclick: () => { form.extra = form.extra.filter((e) => e !== x); fillSyms(); } }, "Entfernen")
         : x.sym === "EUNL.DE" ? h("span.small.dim", null, "Maßstab") : toggle("", !form.off.includes(x.sym), (on) => { form.off = on ? form.off.filter((q) => q !== x.sym) : [...form.off, x.sym]; }));
-  }));
+  };
+  const list = h("div"), fillSyms = () => {
+    const groups = {};
+    if (form.extra.length) groups["Eigene Werte"] = form.extra;
+    c.universe.forEach((x) => (groups[x.region] ??= []).push(x));
+    const hit = (x) => (x.name + " " + x.sym).toLowerCase().includes(needle);
+    const open = new Set([...list.querySelectorAll("details[open]")].map((d) => d.dataset.name));
+    list.replaceChildren(...Object.entries(groups).map(([g, xs]) => [g, xs.filter(hit), xs]).filter(([, xs]) => xs.length).map(([g, xs, all]) => {
+      const bad = all.filter((x) => c.errors[x.sym]).length;
+      return h("details", { "data-name": g, open: Boolean(needle) || open.has(g) }, h("summary", null, h("b", null, g), h("span.dim", null, ` ${all.length} Werte${bad ? `, ${bad} ohne Kurse` : ""}`)), h("div.syms", null, xs.map(symRow)));
+    }));
+  };
   fillSyms();
+  const seek = h("input.wide", { type: "search", placeholder: "Werte suchen", "aria-label": "Werte suchen", oninput: (e) => { needle = e.target.value.trim().toLowerCase(); if (!needle) list.replaceChildren(); fillSyms(); } });
   return [h("div.head", null, h("h1", null, "Einstellungen")), h("div.settings", null,
     h("section.card", null, h("h2", null, "Rückrechnung und Kosten"),
       field("Zurückrechnen", mlabel), h("input", { type: "range", min: "1", max: "23", value: String(form.months), "aria-label": "Monate zurückrechnen", oninput: (e) => setM(e.target.value) }),
@@ -384,7 +401,7 @@ async function pageSettings() {
     h("section.card", null, h("h2", null, "Speicherort"), h("div.line", null, h("div.grow", null, h("div.cut", null, c.storage.path), h("div.small.dim", null, `${mb(c.storage.bytes)} belegt, ${mb(c.storage.free)} frei`))),
       h("p.dim.small", { style: "margin:4px 0 10px" }, "Kurse, Verläufe und Trades auf eine andere Platte verschieben. Das Original wird erst gelöscht, wenn die Kopie geprüft ist."), path,
       h("div.actions", { style: "margin-top:12px" }, h("button.btn.main", { type: "button", onclick: moveTo(() => path.value.trim()) }, "Daten verschieben"), !c.storage.default && h("button.btn", { type: "button", onclick: moveTo(() => "") }, "Zurück zum Standard"))),
-    h("section.card", null, h("h2", null, "Aktien und ETFs"), h("p.dim.small", { style: "margin-bottom:6px" }, "Änderungen gelten nach dem Neurechnen. Eigene Werte brauchen das Yahoo-Kürzel einer Notierung in Euro."), list,
+    h("section.card", null, h("h2", null, "Aktien und ETFs"), h("p.dim.small", { style: "margin-bottom:6px" }, "Änderungen gelten nach dem Neurechnen. Eigene Werte brauchen das Yahoo-Kürzel einer Notierung in Euro."), seek, list,
       h("div.actions", { style: "margin:14px 0" }, sym, sname, kind, h("button.btn", { type: "button", onclick: () => { const v = sym.value.trim().toUpperCase(); if (!v) return toast("Bitte ein Kürzel eingeben"); form.extra.push({ sym: v, name: sname.value.trim() || v, kind: kind.value }); sym.value = sname.value = ""; fillSyms(); } }, "Hinzufügen")),
       h("button.btn.main", { type: "button", onclick: ask("Wirklich alles neu rechnen?", apply) }, "Speichern und neu rechnen")),
     h("section.card", null, h("h2", null, "Darstellung"), field("Heller Modus", toggle("", document.documentElement.dataset.theme === "light", (on) => { localStorage.theme = document.documentElement.dataset.theme = on ? "light" : "dark"; themeColor(); })), field("Hebel-Bots anzeigen", toggle("", state.lev, (v) => { save("lev", v); api("settings", { leverage: v }).catch((e) => toast(e.message)); }))))];

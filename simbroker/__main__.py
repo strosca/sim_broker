@@ -10,7 +10,7 @@ from .web import serve
 
 def check():
     try:
-        bars, _, _, quote, cur = Yahoo().chart("SAP.DE", "1h", 30)
+        bars, _, _, quote, cur, _ = Yahoo().chart("SAP.DE", "1h", 30)
         print(f"Kurse kommen an: {len(bars)} Stundenkerzen, SAP zuletzt {quote[0]:.2f} {cur}")
     except Exception as e:
         raise SystemExit(f"Keine Kurse: {e}")

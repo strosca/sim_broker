@@ -145,6 +145,9 @@ dl{margin:0}
 .form-grid input,.form-grid select{color:var(--ink);font-size:15px;width:100%}
 .syms{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:0 22px}
 .syms .line{border-top:1px solid var(--line)}
+details{border-top:1px solid var(--line)}
+details:first-child{border:0}
+summary{padding:13px 0;cursor:pointer}
 #toast{position:fixed;left:50%;bottom:calc(26px + var(--tab));transform:translate(-50%,30px);background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:12px;font-weight:600;font-size:14px;opacity:0;pointer-events:none;transition:.2s;z-index:60;max-width:88vw}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 .empty{padding:26px 0;color:var(--ink2)}
