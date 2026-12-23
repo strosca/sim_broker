@@ -12,10 +12,10 @@ import numpy as np
 from fake import FakeYahoo
 
 from simbroker.engine import Book, Exchange
-from simbroker.market import Market, Refused, Yahoo, at, day_of, parse_chart
+from simbroker.market import Market, Refused, Unusable, Yahoo, at, day_of, parse_chart
 from simbroker.service import Service
 from simbroker.strategies import Signal, Variant
-from simbroker.universe import BUDGETS
+from simbroker.universe import BUDGETS, GROUPS
 from simbroker.web import serve
 
 NOW = at(day_of(1766000000), 20)  # Mittwoch, 17.12.2025 abends
@@ -39,7 +39,7 @@ class YahooTest(unittest.TestCase):
                "timestamp": [NOW, NOW + 3600, NOW + 7200],
                "events": {"splits": {"1": {"date": NOW, "numerator": 4, "denominator": 1}}, "dividends": {"1": {"date": NOW, "amount": 0.5}}},
                "indicators": {"quote": [{"open": [10, None, 11], "high": [10, None, 11], "low": [10, None, 11], "close": [10, None, 11]}]}}]}}
-        bars, divs, splits, quote, cur = parse_chart(doc)
+        bars, divs, splits, quote, cur, _ = parse_chart(doc)
         self.assertEqual(len(bars), 2)
         self.assertEqual((divs[0][1], splits[0][1], quote, cur), (0.5, 4.0, (11.0, 5), "EUR"))
 
@@ -110,7 +110,8 @@ class Base(unittest.TestCase):
         time.time = lambda: cls.now
         cls.s = Service(Path(cls.tmp.name) / "home", cls.y)
         cls.s.open_store()
-        cls.s.configure({"months": 3})
+        cls.small = {"months": 3, "off": [x[0] for g in GROUPS.values() for x in g[9:]]}  # kleine Werteliste, schneller
+        cls.s.configure(cls.small)
         cls.s.cycle(cls.now, True)
 
     @classmethod
@@ -133,12 +134,44 @@ class LiveTest(Base):
         self.assertGreater(len(live), n0)
         other = Service(Path(self.tmp.name) / "other", self.y)
         other.open_store()
-        other.configure({"months": 3})
+        other.configure(self.small)
         other.store.set("start", self.s.store.get("start"))
         other.cycle(self.now, True)
         once = other.store.q("SELECT vid,b,ts,sym,side,round(qty,5) FROM trades ORDER BY vid,b,ts,sym,side")
         same = len(set(live) & set(once)) / len(once)
         self.assertGreater(same, 0.995)
+
+
+class WidenTest(Base):
+    def test_new_symbols_restart_only_while_young(self):
+        s, cls = self.s, type(self)
+        s.pause("dual-252-1-21", 1000, True)
+        s.configure({"off": self.small["off"][1:]})
+        s.cycle(self.now, False)
+        self.assertFalse(s.detail("dual-252-1-21", 1000)["paused"])  # neu gerechnet
+        self.assertIn(self.small["off"][0], s.m.syms)
+        s.pause("dual-252-1-21", 1000, True)
+        cls.now += 8 * 86400
+        s.configure({"off": self.small["off"][2:]})
+        s.cycle(self.now, True)
+        self.assertTrue(s.detail("dual-252-1-21", 1000)["paused"])   # Live-Historie bleibt
+        self.assertIn(self.small["off"][1], s.m.syms)
+
+    def test_dead_symbol_is_skipped_for_the_day(self):
+        y, calls = self.y, []
+        real = y.chart
+
+        def chart(sym, *a):
+            calls.append(sym)
+            if sym == "KAPUTT":
+                raise Unusable("KAPUTT: Yahoo kennt dieses Kürzel nicht")
+            return real(sym, *a)
+        with mock.patch.object(y, "chart", chart):
+            self.s.feed.refresh(["KAPUTT", "SAP.DE"])
+            self.s.feed.refresh(["KAPUTT", "SAP.DE"])
+        self.assertEqual(calls.count("KAPUTT"), 1)
+        self.assertEqual(calls.count("SAP.DE"), 2)
+        self.assertEqual(self.s.feed.errors.pop("KAPUTT"), "Yahoo kennt dieses Kürzel nicht")
 
 
 class ServiceTest(Base):

@@ -59,7 +59,7 @@ RestartSec=5
 # Plex und Webserver haben Vorrang
 Nice=10
 CPUWeight=40
-MemoryMax=1500M
+MemoryMax=3G
 NoNewPrivileges=yes
 # "full" statt "strict", damit die Daten auf eine externe Platte umziehen koennen
 ProtectSystem=full

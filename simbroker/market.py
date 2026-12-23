@@ -50,6 +50,10 @@ class Refused(Exception):
     """Der Kursdienst weist diesen Anschluss gerade komplett ab; weitere Abrufe wären zwecklos."""
 
 
+class Unusable(RuntimeError):
+    """Dieser Wert liefert dauerhaft nichts Brauchbares; heute nicht noch einmal versuchen."""
+
+
 class Yahoo:
     def __init__(self, pause=0.6):
         self.pause = pause
@@ -72,7 +76,7 @@ class Yahoo:
             except urllib.error.HTTPError as e:
                 err = e
                 if e.code in (400, 404, 422):
-                    break
+                    raise Unusable(f"{sym}: Yahoo kennt dieses Kürzel nicht")
                 if e.code == 429:
                     limited += 1
                     if limited == 3:
@@ -104,7 +108,7 @@ def parse_chart(doc):
     meta = res.get("meta") or {}
     px = meta.get("regularMarketPrice")
     quote = (float(px), int(meta.get("regularMarketTime") or 0)) if px else None
-    return bars, divs, splits, quote, meta.get("currency")
+    return bars, divs, splits, quote, meta.get("currency"), meta.get("longName") or meta.get("shortName") or ""
 
 
 class Feed:
@@ -115,6 +119,9 @@ class Feed:
         self.y = client or Yahoo()
         self.quotes = {k: tuple(v) for k, v in store.get("quotes", {}).items()}
         self.errors = {}
+        self.titles = store.get("titles", {})  # wie Yahoo den Wert nennt
+        self.skip = {}   # Kürzel: Tag, an dem es ausgefallen ist
+        self.fetched = {}
 
     def _events(self, sym, divs, splits):
         first = not self.s.q("SELECT 1 FROM bars_h WHERE sym=? LIMIT 1", (sym,))
@@ -126,9 +133,14 @@ class Feed:
         return fresh
 
     def _hourly(self, sym, days):
-        bars, divs, splits, quote, cur = self.y.chart(sym, "1h", days)
+        bars, divs, splits, quote, cur, title = self.y.chart(sym, "1h", days)
         if cur and cur != "EUR":
-            raise RuntimeError(f"{sym}: notiert in {cur}, nicht in Euro")
+            raise Unusable(f"{sym}: notiert in {cur}, nicht in Euro")
+        if days > 60:
+            recent = sum(b[0] > time.time() - 30 * 86400 for b in bars)
+            if recent < 60:  # rund ein Drittel der Handelsstunden
+                raise Unusable(f"{sym}: wird zu selten gehandelt")
+        self.titles[sym] = title
         fresh = self._events(sym, divs, splits)
         merged = {}
         for ts, o, h, l, c, _ in bars:
@@ -145,17 +157,22 @@ class Feed:
         return fresh
 
     def _daily(self, sym):
-        bars, divs, splits, _, _ = self.y.chart(sym, "1d", 5 * 365)
+        bars, divs, splits, *_ = self.y.chart(sym, "1d", 5 * 365)
         with self.s.tx():
             self.s.q("DELETE FROM bars_d WHERE sym=?", (sym,))
             self.s.many("INSERT OR REPLACE INTO bars_d VALUES(?,?,?,?,?)",
                         [(sym, day_of(ts), h * f, l * f, c * f) for ts, o, h, l, c, f in bars])
             self.s.many("INSERT OR REPLACE INTO divs VALUES(?,?,?)", [(sym, d, a) for d, a in divs])
 
-    def refresh(self, syms, daily=False, progress=lambda i, n, s: None):
-        """Stundenkurse nachladen; daily=True holt auch die Tageshistorie neu."""
-        now = time.time()
+    def refresh(self, syms, daily=False, progress=lambda i, n, s: None, resume=0):
+        """Stundenkurse nachladen; daily=True holt auch die Tageshistorie neu.
+
+        resume: Werte überspringen, die vor weniger als so vielen Sekunden geladen wurden.
+        """
+        now, today = time.time(), day_of(time.time())
         for i, sym in enumerate(syms):
+            if self.skip.get(sym) == today or now - self.fetched.get(sym, 0) < resume:
+                continue
             progress(i, len(syms), sym)
             try:
                 last = self.s.q("SELECT MAX(ts) FROM bars_h WHERE sym=?", (sym,))[0][0]
@@ -167,12 +184,17 @@ class Feed:
                 if daily or last is None or fresh:
                     self._daily(sym)
                 self.errors.pop(sym, None)
+                self.fetched[sym] = time.time()
             except Refused:
                 raise
+            except Unusable as e:
+                log.warning("Kursabruf: %s", e)
+                self.errors[sym], self.skip[sym] = str(e).split(": ", 1)[-1], today
             except Exception as e:  # ein defekter Ticker darf die anderen nicht aufhalten
                 log.warning("Kursabruf: %s", e)
                 self.errors[sym] = str(e)
         self.s.set("quotes", self.quotes)
+        self.s.set("titles", self.titles)
 
 
 def _ffill(a):

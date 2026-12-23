@@ -18,7 +18,7 @@ Auf dem iPhone die Adresse in Safari öffnen und über Teilen zum Home-Bildschir
 
 ## So wird gerechnet
 
-- **Kurse:** Yahoo Finance, Xetra-Notierungen in Euro, stündlich, rund 15 Minuten verzögert.
+- **Kurse:** Yahoo Finance, 228 Aktien und ETFs in Euro (Xetra und Heimatbörsen im Euroraum), stündlich, rund 15 Minuten verzögert.
 - **Handel:** Ein Signal zum Schluss einer Kerze wird zur Eröffnung der nächsten ausgeführt. Rückrechnung und Live-Betrieb nutzen denselben Code.
 - **Kosten:** 1 Euro je Trade wie bei Trade Republic, dazu je nach Wert 0,01 bis 0,10 % Abstand zwischen Mittelkurs und Ausführungskurs. Steuern sind nicht enthalten.
 - **Hebel:** 2× und 3× auf Kredit mit 6 % Zins im Jahr. Fällt das Eigenkapital unter 10 % der Position, wird alles verkauft.

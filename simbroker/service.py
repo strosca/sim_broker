@@ -15,13 +15,13 @@ from . import push
 from .engine import Book, Exchange, plan, replay
 from .market import Feed, Market, Refused, at, bar_done, day_of, local, market_open
 from .store import Store, pack, unpack
-from .strategies import Variant, compute, defaults
+from .strategies import Signal, Variant, compute, defaults
 from .universe import BENCHMARK, BUDGETS, UNIVERSE
 
 log = logging.getLogger("service")
 SETTINGS = {"months": 12, "fee": 1.0, "spread": 1.0, "rate": 6.0, "leverage": True,
             "push_on": False, "push_url": "", "push_budget": 10000, "extra": [], "off": []}
-POLL = 600
+POLL = 900
 B = len(BUDGETS)
 BENCH = Variant("hold", {"wert": BENCHMARK}).vid
 DB = "simbroker.db"
@@ -211,7 +211,8 @@ class Service:
         if loud:
             self.say("data", "Lädt echte Kurse", 0)
         self.feed.refresh(list(info), daily=daily, progress=lambda i, n, s: loud and self.say(
-            "data", f"Lädt echte Kurse: {info[s][0]}", i / n * 60))
+            "data", f"Lädt echte Kurse: {info[s][0]}", i / n * 60), resume=0 if self.store.get("cursor") else 7200)
+        self.widen(list(info), now)
         newest = self.store.q("SELECT MAX(ts) FROM bars_h")[0][0]
         if newest is None:
             why = next(iter(self.feed.errors.values()), "")
@@ -226,6 +227,19 @@ class Service:
         if fresh:
             self.step(now, loud)
         self.say("ok", "Aktuell", 100)
+
+    def widen(self, syms, now):
+        """Nach einer Erweiterung der Werteliste neu rechnen, solange kaum Live-Ergebnisse da sind.
+
+        Später stoßen neue Werte einfach dazu, damit keine Live-Historie verloren geht.
+        """
+        known, cur = self.store.get("known"), self.store.get("cursor")
+        if cur and set(syms) - set(known or []):
+            since = self.store.get("live_since") or cur["ts"]
+            if now - since < 7 * 86400:
+                log.info("Werteliste erweitert, rechne neu")
+                self.wipe()
+        self.store.set("known", syms)
 
     def step(self, now, loud=False):
         """Neue Kerzen handeln und neue Varianten nachrechnen."""
@@ -276,6 +290,11 @@ class Service:
             self.store.many("INSERT OR REPLACE INTO state VALUES(?,?)", [(k, pack(syms=syms, **p)) for k, p in parts.items()])
             self.store.q("UPDATE splits SET applied=1")
             self.store.set("cursor", {"ts": int(m.ts[-1]), "day": last_day})
+            if not cur:
+                self.store.set("live_since", int(m.ts[-1]))
+        # Gewichte und Zwischenergebnisse sind groß und werden nur zum Rechnen gebraucht
+        m.cache = {}
+        sig = {k: Signal(None, None, s.power, s.note) for k, s in sig.items()}
         before = self.leader_id() if cur and self.eq is not None else None
         with self.lock:
             self.m, self.vs, self.sig = m, vs, sig
@@ -547,15 +566,18 @@ class Service:
         self.jobs.append(fn)
         self.wake.set()
 
+    def wipe(self):
+        with self.store.tx():
+            for t in ("state", "equity", "trades"):
+                self.store.q(f"DELETE FROM {t}")
+            self.store.q("DELETE FROM meta WHERE k IN ('cursor','start','live_since')")
+            self.store.q("UPDATE splits SET applied=1")
+        with self.lock:
+            self.reset_memory()
+
     def rebuild(self):
         with self.work:
-            with self.store.tx():
-                for t in ("state", "equity", "trades"):
-                    self.store.q(f"DELETE FROM {t}")
-                self.store.q("DELETE FROM meta WHERE k IN ('cursor','start')")
-                self.store.q("UPDATE splits SET applied=1")
-            with self.lock:
-                self.reset_memory()
+            self.wipe()
             self.say("signals", "Rechnet neu", 0)
 
     def pause(self, vid, budget, on):

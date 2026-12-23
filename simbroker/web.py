@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import push
 from .market import market_open
 from .strategies import FAMILIES
-from .universe import BUDGETS, UNIVERSE
+from .universe import BUDGETS, REGION, UNIVERSE
 
 log = logging.getLogger("web")
 STATIC = Path(__file__).parent / "static"
@@ -112,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
     def settings(self):
         s = self.svc
         return {**s.cfg, "budgets": BUDGETS, "storage": s.storage(), "errors": s.feed.errors,
-                "universe": [{"sym": x, "name": n, "kind": k} for x, n, k, _ in UNIVERSE],
+                "universe": [{"sym": x, "name": n, "kind": k, "region": REGION[x], "title": s.feed.titles.get(x, "")} for x, n, k, _ in UNIVERSE],
                 "families": {k: {"name": f["name"], "desc": f["desc"], "params": {p: {"label": l, "rule": r} for p, (l, r) in f["params"].items()}}
                              for k, f in FAMILIES.items()},
                 "custom": [{"vid": v.vid, "name": v.title(s.names()), "lev": v.lev} for v in s.variants() if v.custom],

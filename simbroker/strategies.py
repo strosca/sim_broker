@@ -12,6 +12,8 @@ from datetime import date
 
 import numpy as np
 
+from .universe import BASKET
+
 Signal = namedtuple("Signal", "W dec power note")
 
 
@@ -31,9 +33,13 @@ def close(m, tf):
 
 
 def _window(a, n, f):
+    """Gleitendes Fenster in Blöcken: np.std legt sonst eine Kopie von mehreren GB an."""
     out = np.full(a.shape, np.nan)
     if len(a) >= n:
-        out[n - 1:] = f(np.lib.stride_tricks.sliding_window_view(a, n, axis=0), axis=-1)
+        view = np.lib.stride_tricks.sliding_window_view(a, n, axis=0)
+        block = max(1, 4_000_000 // (n * a.shape[1]))
+        for i in range(0, len(view), block):
+            out[n - 1 + i:n - 1 + i + block] = f(view[i:i + block], axis=-1)
     return out
 
 
@@ -184,7 +190,7 @@ def hold(m, p):
     if p["wert"] in m.col:
         w[m.col[p["wert"]]] = 1
     elif p["wert"] == "KORB":
-        ok = m.kinds == "stock"
+        ok = np.isin(m.syms, BASKET)
         w[ok] = 1 / max(1, ok.sum())
     dec = np.zeros(len(m.days), bool)
     r = ret(m, "d", 21)[-1]
