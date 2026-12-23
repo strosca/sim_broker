@@ -1,1 +1,51 @@
-# sim_broker
+# Sim-Broker
+
+Virtuelle Börse, auf der viele Trading-Bots gleichzeitig mit echten Aktien- und ETF-Kursen handeln. Jede Strategie läuft in mehreren Varianten und mit zehn Startbudgets von 1.000 bis 50.000 Euro. Jeder Bot hat sein eigenes Geld und Portfolio.
+
+## Installieren (Debian 13)
+
+```bash
+git clone https://github.com/strosca/sim_broker.git
+cd sim_broker
+sudo bash install.sh
+```
+
+Am Ende steht die Adresse, normalerweise `http://<server>:8420`. Ist der Port belegt, nimmt das Skript den nächsten freien. Mit `sudo PORT=9000 bash install.sh` legst du ihn selbst fest.
+
+Aktualisieren: `sudo bash update.sh`. Startet die neue Version nicht, läuft die alte weiter.
+
+Auf dem iPhone die Adresse in Safari öffnen und über Teilen zum Home-Bildschirm hinzufügen.
+
+## So wird gerechnet
+
+- **Kurse:** Yahoo Finance, Xetra-Notierungen in Euro, stündlich, rund 15 Minuten verzögert.
+- **Handel:** Ein Signal zum Schluss einer Kerze wird zur Eröffnung der nächsten ausgeführt. Rückrechnung und Live-Betrieb nutzen denselben Code.
+- **Kosten:** 1 Euro je Trade wie bei Trade Republic, dazu je nach Wert 0,01 bis 0,10 % Abstand zwischen Mittelkurs und Ausführungskurs. Steuern sind nicht enthalten.
+- **Hebel:** 2× und 3× auf Kredit mit 6 % Zins im Jahr. Fällt das Eigenkapital unter 10 % der Position, wird alles verkauft.
+- **Live:** Die gestrichelte Linie im Verlauf trennt Rückrechnung und Live-Betrieb.
+
+## Betrieb
+
+| Was | Wo |
+|---|---|
+| Protokoll | `journalctl -u sim-broker -f` |
+| Kursabruf testen | `cd /opt/sim-broker/app && python3 -m simbroker --check` |
+| Port ändern | `sudo PORT=9000 bash install.sh` |
+| Daten | `/var/lib/sim-broker`, in den Einstellungen verschiebbar |
+
+Für eine externe Festplatte einmal den Ordner anlegen, danach den Pfad in den Einstellungen eintragen:
+
+```bash
+sudo mkdir -p /mnt/hdd/sim-broker && sudo chown sim-broker /mnt/hdd/sim-broker
+```
+
+Die Oberfläche hat kein Passwort und antwortet nur Geräten aus dem privaten Netz (auch Tailscale).
+
+## Entwickeln
+
+```bash
+PYTHONPATH=.:tests python3 -m unittest discover -s tests
+python3 -m simbroker --data data
+```
+
+Neue Strategien kommen nach `simbroker/strategies.py`: Funktion, Eintrag in `FAMILIES`, Varianten in `defaults()`.
