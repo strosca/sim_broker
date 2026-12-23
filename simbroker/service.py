@@ -12,8 +12,9 @@ from pathlib import Path
 import numpy as np
 
 from . import push
+from . import risk
 from .engine import Book, Exchange, plan, replay
-from .market import Feed, Market, Refused, at, bar_done, day_of, local, market_open
+from .market import DELAY, HOUR, Feed, Market, Refused, at, bar_done, day_of, last_done, local, market_open
 from .store import Store, pack, unpack
 from .strategies import Signal, Variant, compute, defaults
 from .universe import BENCHMARK, BUDGETS, UNIVERSE
@@ -155,25 +156,22 @@ class Service:
     # ------------------------------------------------------------ Ablauf
     def run(self):
         """Hauptschleife im Hintergrund."""
-        first, last_poll, daily_for = True, 0, None
+        first, last_poll, retry = True, 0, False
         while True:
             try:
                 if self.store is None:
                     self.open_store()
+                    self.warm(time.time())
                 now = time.time()
                 while self.jobs:
                     self.jobs.pop(0)()
                     first = first or self.m is None
                 due_bar = now >= self.next_done(last_poll)
-                if first or due_bar or (market_open(now) and now - last_poll >= POLL):
+                if first or retry or due_bar or (market_open(now) and now - last_poll >= POLL):
                     last_poll = now
-                    today = day_of(now)
-                    daily = daily_for != today
                     with self.work:
-                        self.cycle(now, daily, loud=first)
-                    if daily and self.m is not None:
-                        daily_for = today
-                    first = self.m is None
+                        self.cycle(now, loud=self.m is None)
+                    first, retry = self.m is None, False
                     if first:
                         time.sleep(30)
             except Unavailable as e:
@@ -181,8 +179,11 @@ class Service:
                 time.sleep(20)
             except Refused as e:
                 log.warning("%s", e)
-                self.say("error", f"{e}. Nächster Versuch in 10 Minuten.")
-                last_poll = time.time() if self.m is not None else 0
+                if self.m is None:
+                    self.say("error", f"{e}. Nächster Versuch in 10 Minuten.")
+                else:
+                    self.say("ok", "Yahoo Finance nimmt gerade keine Abrufe an. Bis dahin gelten die gespeicherten Kurse.")
+                retry = True
                 self.wake.wait(600)
             except Exception as e:
                 log.exception("Fehler im Ablauf")
@@ -206,13 +207,27 @@ class Service:
                     return end + 30
         return t + 3600
 
-    def cycle(self, now, daily, loud=False):
+    def warm(self, now):
+        """Nach einem Neustart sofort mit den gespeicherten Kursen weitermachen, ganz ohne Abruf.
+
+        Gerechnet wird nur bis zur zuletzt gehandelten Kerze. Neuere sind vielleicht erst für
+        einen Teil der Werte geladen und kommen beim nächsten Abruf vollständig dazu.
+        """
+        cur = self.store.get("cursor")
+        if cur:
+            with self.work:
+                self.step(min(now, cur["ts"] + HOUR + DELAY), loud=True)
+            if self.m is not None:
+                self.say("ok", "Aktuell", 100)
+
+    def cycle(self, now, daily=None, loud=False):
         info = self.info()
         if loud:
             self.say("data", "Lädt echte Kurse", 0)
         self.feed.refresh(list(info), daily=daily, progress=lambda i, n, s: loud and self.say(
-            "data", f"Lädt echte Kurse: {info[s][0]}", i / n * 60), resume=0 if self.store.get("cursor") else 7200)
+            "data", f"Lädt echte Kurse: {info[s][0]}", i / n * 60), since=self.since(now))
         self.widen(list(info), now)
+        loud = loud or self.m is None
         newest = self.store.q("SELECT MAX(ts) FROM bars_h")[0][0]
         if newest is None:
             why = next(iter(self.feed.errors.values()), "")
@@ -227,6 +242,12 @@ class Service:
         if fresh:
             self.step(now, loud)
         self.say("ok", "Aktuell", 100)
+
+    def since(self, now):
+        """Was seit diesem Zeitpunkt geladen wurde, ist noch frisch genug."""
+        if not market_open(now):
+            return last_done(now)
+        return max(last_done(now), now - POLL * 0.9) if self.store.get("cursor") else now - 7200
 
     def widen(self, syms, now):
         """Nach einer Erweiterung der Werteliste neu rechnen, solange kaum Live-Ergebnisse da sind.
@@ -388,9 +409,11 @@ class Service:
         else:
             k = self._base(period, last)
             base = np.full(len(D), float(BUDGETS[b])) if k < 0 else D[:, k]
-        if metric == "sharpe":
+        if metric != "ret":
             seg = np.concatenate([base[:, None], D[:, k + 1:last], end[:, None]], 1)
             r = np.diff(seg, axis=1) / np.maximum(seg[:, :-1], 1)
+            if metric == "adjusted":
+                return risk.adjusted(np.nan_to_num(r))
             sd = r.std(1)
             return np.divide(r.mean(1) * np.sqrt(252), sd, out=np.zeros(len(sd)), where=sd > 1e-9)
         return end / np.maximum(base, 1) - 1
@@ -417,6 +440,7 @@ class Service:
         ps = self.scores(b, period, metric, back)
         prev = self.places(ps, mask) if ps is not None else None
         best, days10 = self.history(b, lev, cat)
+        klass, stars, _ = self.risks(b)
         D, _ = self.grid(b)
         names, out = self.names(), []
         for i in np.argsort(rank):
@@ -428,6 +452,7 @@ class Service:
                         "rank": int(rank[i]), "prev": int(prev[i]) if prev is not None else None,
                         "ret": num(r[i]), "score": num(s[i]), "equity": num(now[i, b]), "best": int(min(best[i], rank[i] if period == "all" and metric == "ret" else best[i])),
                         "days10": int(days10[i]), "trades": int(self.book.count[i, b]), "paused": bool(self.book.paused[i, b]),
+                        "risk": int(klass[i]), "stars": int(stars[i]),
                         "spark": [round(float(x), 1) for x in line[:: max(1, len(line) // 30)]] + [round(float(line[-1]), 1)]})
         return out
 
@@ -440,6 +465,31 @@ class Service:
             settled = place[:, 20:] if place.shape[1] > 25 else place  # die ersten Tage sind Zufall
             self.rank_cache[key] = (settled.min(1), (settled <= 10).sum(1))
         return self.rank_cache[key]
+
+    def risks(self, b):
+        """Risikoklasse, Sterne und Tagesrenditen aller Bots, einmal je neuer Kerze gerechnet."""
+        key = ("risk", b)
+        if key not in self.rank_cache:
+            r = risk.returns(self.eq[:, b, :][:, self.day_idx], BUDGETS[b])
+            self.rank_cache[key] = (*risk.ratings(r, self.allowed(True)), r)
+        return self.rank_cache[key]
+
+    def profile(self, i, b, held):
+        """Alle Risikokennzahlen eines Bots neben denen des MSCI World."""
+        klass, stars, R = self.risks(b)
+        bench = next((k for k, x in enumerate(self.vs) if x.vid == BENCH), None)
+        dates = [local(int(t)) for t in self.ts[self.day_idx]]
+        months = np.array([d.year * 12 + d.month for d in dates])
+        clean = lambda f: {k: num(v) for k, v in f.items()}
+        pnl = [p for p, in self.store.q("SELECT pnl FROM trades WHERE vid=? AND b=? AND pnl IS NOT NULL", (self.vs[i].vid, b))]
+        loss, bk = -sum(p for p in pnl if p < 0), self.book
+        return {"risk": int(klass[i]), "stars": int(stars[i]), "days": len(months), "enough": risk.MIN_DAYS,
+                "bot": clean(risk.figures(R[i], months, R[bench] if bench is not None and bench != i else None)),
+                "bench": clean(risk.figures(R[bench], months)) if bench is not None and bench != i else None,
+                "bench_risk": int(klass[bench]) if bench is not None else None,
+                "copy": {"per_month": num(bk.count[i, b] / max(len(months) / 21, 1)), "cost": num(bk.fees[i, b] / BUDGETS[b]),
+                         "profit_factor": num(sum(p for p in pnl if p > 0) / loss) if loss > 0 else None,
+                         "positions": len(held), "top": max((x["weight"] for x in held), default=0)}}
 
     def leader_id(self):
         r = self.ranking(self.cfg["push_budget"], lev=self.cfg["leverage"])
@@ -484,7 +534,7 @@ class Service:
         t = np.append(self.ts, max(int(time.time()) if market_open(time.time()) else 0, int(self.ts[-1]) + 3600))
         field = self.ranking(budget, lev=lev or v.lev > 1, cat="Vergleich" if v.cat == "Vergleich" else None)
         rank = next(x for x in field if x["vid"] == vid)
-        sells = bk.sells[i, b]
+        sells, look = bk.sells[i, b], self.insight(i, b)
         return {"vid": vid, "name": v.title(self.names()), "family": v.f["name"], "fkey": v.family, "cat": v.cat, "desc": v.f["desc"], "lev": v.lev,
                 "custom": v.custom, "tf": v.tf, "params": v.p, "labels": {k: x[0] for k, x in v.f["params"].items()},
                 "budget": budget, "paused": bool(bk.paused[i, b]), "live_from": int(bk.start[i, b]), "rank": rank, "field": len(field),
@@ -496,7 +546,7 @@ class Service:
                           "vol": num(r.std() * np.sqrt(252)), "win": num(bk.wins[i, b] / sells) if sells else None,
                           "trades": int(bk.count[i, b]), "fees": num(bk.fees[i, b]), "best_day": num(r.max()), "worst_day": num(r.min())},
                 "budgets": [{"budget": x, "ret": num(now[i, k] / x - 1)} for k, x in enumerate(BUDGETS)],
-                **self.insight(i, b)}
+                "profile": self.profile(i, b, look["held"]), **look}
 
     def period(self, vid, budget, start=0, end=None):
         """Was in einem Zeitraum Gewinn oder Verlust gebracht hat, aufgeteilt nach Werten.

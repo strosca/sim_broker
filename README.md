@@ -22,6 +22,8 @@ Auf dem iPhone die Adresse in Safari öffnen und über Teilen zum Home-Bildschir
 - **Handel:** Ein Signal zum Schluss einer Kerze wird zur Eröffnung der nächsten ausgeführt. Rückrechnung und Live-Betrieb nutzen denselben Code.
 - **Kosten:** 1 Euro je Trade wie bei Trade Republic, dazu je nach Wert 0,01 bis 0,10 % Abstand zwischen Mittelkurs und Ausführungskurs. Steuern sind nicht enthalten.
 - **Hebel:** 2× und 3× auf Kredit mit 6 % Zins im Jahr. Fällt das Eigenkapital unter 10 % der Position, wird alles verkauft.
+- **Speicher:** Alle Kurse bleiben in der Datenbank. Nach einem Update oder Neustart laufen die Bots sofort damit weiter, geladen wird nur, was seit dem letzten Abruf fehlt.
+- **Risiko:** Klasse 1 bis 7 nach der Rechenweise der EU-Basisinformationsblätter, 1 bis 5 Sterne nach dem Prinzip von Morningstar, dazu die einzelnen Kennzahlen auf der Seite jedes Bots (`simbroker/risk.py`).
 - **Live:** Die gestrichelte Linie im Verlauf trennt Rückrechnung und Live-Betrieb.
 
 ## Betrieb

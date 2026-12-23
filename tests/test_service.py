@@ -11,6 +11,7 @@ from unittest import mock
 import numpy as np
 from fake import FakeYahoo
 
+from simbroker import risk
 from simbroker.engine import Book, Exchange
 from simbroker.market import Market, Refused, Unusable, Yahoo, at, day_of, parse_chart
 from simbroker.service import Service
@@ -53,6 +54,37 @@ class YahooTest(unittest.TestCase):
             with self.assertRaises(Refused):
                 Yahoo().chart("SAP.DE", "1h", 5)
         self.assertEqual(len(calls), 3)
+
+
+class RiskTest(unittest.TestCase):
+    def test_class_follows_volatility(self):
+        rng = np.random.default_rng(1)
+        for yearly, klass in ((0.002, 1), (0.03, 2), (0.09, 3), (0.16, 4), (0.25, 5), (0.5, 6), (0.95, 7)):
+            x = rng.normal(0, 1, 5000)
+            r = ((x - x.mean()) / x.std() * yearly / 252 ** 0.5)[None]
+            self.assertAlmostEqual(float(risk.equivalent_vol(r)[0]), yearly, delta=yearly * 0.03 + 0.0002)
+            self.assertEqual(risk.ratings(r, np.array([True]))[0][0], klass)
+
+    def test_stars_punish_swings(self):
+        calm = np.tile([0.004, -0.002], 60)
+        wild = np.tile([0.041, -0.0375], 60)
+        a = risk.adjusted(np.stack([calm, wild]))
+        self.assertGreater(a[0], a[1])
+        r = np.arange(100)[:, None] * 1e-5 + np.tile([0.001, -0.001], 60)[None]
+        stars = risk.ratings(r, np.ones(100, bool))[1]
+        self.assertEqual([int((stars == k).sum()) for k in (5, 4, 3, 2, 1)], [10, 23, 35, 22, 10])
+        self.assertEqual(risk.ratings(r[:, :30], np.ones(100, bool))[1].max(), 0)
+
+    def test_figures(self):
+        market = np.random.default_rng(2).normal(0.0004, 0.01, 250)
+        f = risk.figures(2 * market, np.arange(250) // 21, market)
+        self.assertAlmostEqual(f["beta"], 2)
+        self.assertAlmostEqual(f["alpha"], 0)
+        self.assertAlmostEqual(f["corr"], 1)
+        self.assertLess(f["es"], f["var"])
+        f = risk.figures(np.array([0.1, -0.5, 0.2, 0.1]), np.array([1, 1, 1, 2]))
+        self.assertAlmostEqual(f["drawdown"], -0.5)
+        self.assertEqual((f["water"], f["months"]), (3, 0.5))
 
 
 class ExchangeTest(unittest.TestCase):
@@ -195,7 +227,7 @@ class ServiceTest(Base):
                 self.assertGreaterEqual(cash, -0.01)
                 for sym, q in qty.items():
                     self.assertAlmostEqual(q, s.book.qty[i, b, s.m.col[sym]], places=6)
-        json.dumps([s.overview(5000), s.ranking(1000, "1w", "sharpe", False, None, 5), s.matrix(), s.markets(), s.ranking(2000, "live")], allow_nan=False)
+        json.dumps([s.overview(5000), s.ranking(1000, "1w", "sharpe", False, None, 5), s.matrix(), s.markets(), s.ranking(2000, "live"), s.ranking(2000, "1m", "adjusted"), s.matrix(metric="adjusted")], allow_nan=False)
         for v in s.vs:
             json.dumps([s.detail(v.vid, 1000), s.trades(v.vid, 1000)], allow_nan=False)
 
@@ -227,6 +259,27 @@ class ServiceTest(Base):
         np.testing.assert_allclose(other.current(), a, rtol=1e-6)
         other.store.db.close()
 
+    def test_3b_restart_needs_no_download(self):
+        """Nach einem Update laufen die Bots mit gespeicherten Kursen weiter, auch wenn Yahoo sperrt."""
+        a, calls = self.s.current(), []
+
+        class Closed:
+            def chart(self, *args):
+                calls.append(args)
+                raise Refused("gesperrt")
+        other = Service(self.s.home, Closed())
+        other.open_store()
+        other.warm(self.now)
+        np.testing.assert_allclose(other.current(), a, rtol=1e-6)
+        other.cycle(self.now)
+        other.cycle(self.now + 3600)
+        self.assertEqual(calls, [])  # Börse zu und alles schon geladen
+        with self.assertRaises(Refused):
+            other.cycle(self.now + 15 * 3600)  # am nächsten Vormittag gibt es Neues
+        self.assertEqual(len(calls), 1)
+        np.testing.assert_allclose(other.current(), a, rtol=1e-6)
+        other.store.db.close()
+
     def test_4_custom_variant_pause_reset(self):
         s = self.s
         vid = s.add_variant("trend", dict(kurz=15, lang=80, top=4, pool="aktien"), 2)
@@ -250,7 +303,7 @@ class ServiceTest(Base):
         s, cls = self.s, type(self)
         s.reset("hold-EUNL.DE", 10000)
         for h in (10, 11):
-            cls.now = at(day_of(self.now) + (3 if h == 10 else 0), h, 17)
+            cls.now = at(day_of(self.now) + (5 if h == 10 else 0), h, 17)
             s.cycle(cls.now, h == 10)
         i, j = s.index("hold-EUNL.DE"), s.m.col["EUNL.DE"]
         q, eq = s.book.qty[i, 5, j], s.current()[i, 5]

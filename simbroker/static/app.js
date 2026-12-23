@@ -36,6 +36,9 @@ const state = {
   budget: BUDGETS.includes(+localStorage.budget) ? +localStorage.budget : 10000,
   lev: localStorage.hebel === "1", period: "all", metric: "ret", cat: "", cmp: "1", view: "list", find: "", win: null, busy: false,
 };
+/** Das ruhige Handy-Design: nur auf schmalen Bildschirmen und in den Einstellungen abschaltbar */
+const narrow = matchMedia("(max-width:820px)");
+const calm = () => narrow.matches && document.documentElement.dataset.design === "neu";
 const save = (k, v) => { state[k] = v; localStorage[k] = v === true ? "1" : v === false ? "0" : v; };
 
 async function api(path, body) {
@@ -93,21 +96,44 @@ function spark(vals, w = 84, ht = 28) {
     s("path", { d, fill: "none", stroke: `var(--${vals.at(-1) >= vals[0] ? "up" : "down"})`, "stroke-width": 1.6, "stroke-linejoin": "round" }));
 }
 const botLink = (vid) => "#/bot/" + encodeURIComponent(vid);
+const riskText = (x) => x.risk > 0 && `Risiko ${x.risk}`;
+const starText = (x) => x.stars > 0 && "★".repeat(x.stars);
 function rankRow(x) {
+  if (calm()) return h("a.rank", { href: botLink(x.vid) }, h("span.pos", null, String(x.rank)),
+    h("span", { style: "min-width:0" }, h("span.name-row", null, h("span.name.cut", null, x.name), tag(x), x.paused && h("span.tag", null, "Pause")),
+      h("span.small.dim.cut", { style: "display:block" }, [x.cat, riskText(x), starText(x)].filter(Boolean).join(" · "))),
+    h("span.num.ret." + tone(x.ret), null, x.byRisk ? N2.format(x.score) : pct(x.ret), x.prev !== x.rank && move(x)));
   const best = x.best === 1 ? "war schon Platz 1" : "Bestplatz " + x.best;
   return h("a.rank", { href: botLink(x.vid) },
     h("span.pos", null, String(x.rank)), move(x),
     h("span", { style: "min-width:0" }, h("span.name-row", null, h("span.name", null, x.name), tag(x), x.paused && h("span.tag", null, "Pause")),
-      h("span.small.dim.cut", { style: "display:block" }, [x.cat, !x.part && best, !x.part && x.days10 > 0 && `${x.days10} Tage in den Top 10`].filter(Boolean).join(" · "))),
+      h("span.small.dim.cut", { style: "display:block" }, [x.cat, riskText(x), starText(x), !x.part && best, !x.part && x.days10 > 0 && `${x.days10} Tage in den Top 10`].filter(Boolean).join(" · "))),
     spark(x.spark),
     h("span.num.ret." + tone(x.ret), null, state.metric === "sharpe" && x.byRisk ? h("span", null, N2.format(x.score), h("span.small.dim", { style: "display:block;font-weight:500" }, pct(x.ret))) : pct(x.ret)),
     h("span.num.eq", null, eur(x.equity, 0)));
 }
-const symLine = (x, right, lead) => h("div.line", null, lead, h("div.grow", null, h("div.cut", { style: "font-weight:600" }, x.name), h("div.small.dim.cut", null, x.note || x.sym)), right);
+/** Aufklappbarer Abschnitt. Merkt sich über das Neuzeichnen hinweg, ob er offen ist. */
+const opened = {};
+function fold(title, body, open = false, key = title) {
+  return h("details.fold", { open: opened[key] ?? open, ontoggle: (e) => (opened[key] = e.currentTarget.open) }, h("summary", null, title), body);
+}
+/** Macht aus einem Abschnitt mit Überschrift eine aufklappbare Karte */
+function foldCard(el, open, key) {
+  if (!el) return el;
+  const head = el.firstElementChild, box = fold(head, null, open, key || head.textContent);
+  box.classList.add("card");
+  if (el.id) box.id = el.id;
+  box.append(h("div.fold-body", null, [...el.childNodes]));
+  return box;
+}
+const hue = (t) => [...t].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+const badge = (x) => h("span.ava", { style: `--h:${hue(x.name)}`, "aria-hidden": "true" }, x.name.replace(/[^\p{L}\p{N} ]/gu, "").slice(0, 2));
+const symLine = (x, right, lead) => h("div.line", null, lead || (calm() && badge(x)), h("div.grow", null, h("div.cut", { style: "font-weight:600" }, x.name), h("div.small.dim.cut", null, x.note || x.sym)), right);
 
+const GRIP = 28; // Breite der Schieberegler, zugleich der Rand des Diagramms im neuen Design
 /** Liniendiagramm mit Fadenkreuz. series: [{name, vals, color, area}] */
-function lineChart(ts, series, { height = 270, live, base } = {}) {
-  const box = h("div.chart.full", { tabindex: "0", role: "img", "aria-label": series.map((x) => `${x.name}: zuletzt ${eur(x.vals.at(-1))}`).join(", ") });
+function lineChart(ts, series, { height = 270, live, base, bare } = {}) {
+  const box = h("div.chart" + (bare ? "" : ".full"), { tabindex: "0", role: "img", "aria-label": series.map((x) => `${x.name}: zuletzt ${eur(x.vals.at(-1))}`).join(", ") });
   const n0 = ts.length, step = Math.max(1, Math.ceil(n0 / 700));
   const idx = []; for (let i = 0; i < n0; i += step) idx.push(i);
   if (idx.at(-1) !== n0 - 1) idx.push(n0 - 1);
@@ -117,13 +143,13 @@ function lineChart(ts, series, { height = 270, live, base } = {}) {
     const w = box.clientWidth;
     if (!w || w === last) return;
     last = w;
-    const top = 14, bot = 24, right = 54, left = 2, all = S.flatMap((x) => x.v).filter((v) => v != null);
+    const top = 14, bot = 24, right = bare ? GRIP / 2 : 54, left = bare ? GRIP / 2 : 2, all = S.flatMap((x) => x.v).filter((v) => v != null);
     let lo = Math.min(...all), hi = Math.max(...all);
     const pad = (hi - lo) * 0.06 || hi * 0.01; lo -= pad; hi += pad;
     const X = (i) => left + (n < 2 ? 0 : i / (n - 1)) * (w - left - right), Y = (v) => top + (hi - v) / (hi - lo) * (height - top - bot);
     const svg = s("svg", { width: w, height });
     const raw = (hi - lo) / 4, mag = 10 ** Math.floor(Math.log10(raw)), st = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((k) => k >= raw);
-    for (let v = Math.ceil(lo / st) * st; v < hi; v += st) {
+    for (let v = Math.ceil(lo / st) * st; v < hi && !bare; v += st) {
       const y = Math.round(Y(v)) + 0.5;
       svg.append(s("line", { x1: 0, x2: w - right, y1: y, y2: y, stroke: "var(--line)" }), s("text", { x: w - 4, y: y + 4, "text-anchor": "end" }, hi >= 10000 ? QTY.format(+(v / 1000).toFixed(2)) + "k" : N0.format(v)));
     }
@@ -133,7 +159,7 @@ function lineChart(ts, series, { height = 270, live, base } = {}) {
       svg.append(s("text", { x: X(i), y: height - 5, "text-anchor": "middle" }, new Date(T[i] * 1000).toLocaleDateString("de-DE", spanDays > 100 ? { month: "short", year: "2-digit" } : { day: "numeric", month: "short" })));
     }
     const liveAt = live ? T.findIndex((t) => t > live) : -1;
-    if (liveAt > 0) {
+    if (liveAt > 0 && !(bare && X(liveAt) > w - right - 24)) {
       const x = X(liveAt), flip = x > w - right - 46;
       svg.append(s("line", { x1: x, x2: x, y1: top - 4, y2: height - bot, stroke: "var(--ink2)", "stroke-width": 1.5, "stroke-dasharray": "6 4" }),
         s("text", { x: x + (flip ? -5 : 5), y: top + 5, "text-anchor": flip ? "end" : "start" }, "Live ab hier"));
@@ -163,6 +189,7 @@ function lineChart(ts, series, { height = 270, live, base } = {}) {
     };
     const hide = () => { cross.setAttribute("visibility", "hidden"); $("#tip").hidden = true; };
     const at = (e) => show(Math.round((e.clientX - box.getBoundingClientRect().left - left) / (w - left - right) * (n - 1)));
+    box.point = (i) => (i == null ? hide() : show(i === n0 - 1 ? n - 1 : Math.round(i / step)));
     box.onpointermove = at; box.onpointerdown = at; box.onpointerleave = hide; box.onpointercancel = hide; box.onblur = hide;
     box.onkeydown = (e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); show(cur + d * Math.max(1, Math.round(n / 80))); } };
   };
@@ -181,8 +208,57 @@ function insight(d, short) {
 }
 
 // ---------------------------------------------------------------- Seiten
+/** Abschnitte der Übersicht, die beide Designs zeigen */
+function homeCards(d) {
+  return {
+    consensus: h("section.card", null, h("h2", null, "Darauf setzen die Top 10"),
+          d.consensus.length ? d.consensus.map((x) => symLine({ ...x, note: `${x.bots} von 10 Bots halten es` }, h("div.num", null, h("div", null, eur(x.px)), h("div.small." + tone(x.day), null, pct(x.day))))) : h("div.dim", null, "Die besten Bots halten gerade nur Bargeld.")),
+    context: h("section.card", null, h("h2", null, "Einordnung"),
+          d.beat != null && h("div.line", null, h("div.grow", null, "Bots besser als MSCI World"), h("b", null, `${d.beat} von ${d.count}`)),
+          d.follow && h("a.line", { href: botLink(d.follow.vid) }, h("div.grow", null, h("div", null, "Den besten 3 Bots gefolgt"), h("div.small.dim", null, "jede Woche neu nachgemacht")), h("b." + tone(d.follow.ret), null, pct(d.follow.ret))),
+          d.bench && h("a.line", { href: botLink(d.bench.vid) }, h("div.grow", null, "MSCI World gehalten"), h("b." + tone(d.bench.ret), null, pct(d.bench.ret)))),
+    risers: d.risers.length > 0 && h("section.card", null, h("h2", null, "Aufsteiger des Tages"), d.risers.map((x) => h("a.line", { href: botLink(x.vid) }, move(x), h("div.grow.name-row", null, h("span.cut", null, x.name), tag(x)), h("span.dim", null, "Platz " + x.rank)))),
+    recent: h("section.block", { style: "margin-top:34px" }, h("h2", null, "Letzte Trades der Top 10"),
+      d.recent.length ? h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, h("th", null, "Trade"), h("th.desk", null, "Bot"), h("th.num", null, "Betrag"), h("th.num", null, "Gewinn"))),
+        h("tbody", null, d.recent.map((t) => h("tr", null, h("td.trade", null, h("b." + (t.side === "B" ? "up" : "down"), null, t.side === "B" ? "Kauf " : "Verkauf "), t.name, h("div.small.dim", null, when(t.ts, true))),
+          h("td.desk", null, h("a", { href: botLink(t.vid) }, h("span.dim", null, t.rank + " "), t.bot)), h("td.num", null, eur(t.value, 0)), h("td.num." + tone(t.pnl), null, t.pnl == null ? "" : sgn(t.pnl))))))) : h("div.empty", null, "Noch keine Trades.")),
+  };
+}
+async function calmHome(d, L) {
+  const x = homeCards(d);
+  return [h("div.stack", null,
+    h("section.card.lead", null,
+      h("div.lead-top", null, budgetPick(), h("a.chip", { href: botLink(L.vid) }, riskText(L) || "Risiko offen")),
+      h("a.who", { href: botLink(L.vid) }, h("span.medal", null, "1"), h("span.cut", null, L.name), tag(L)),
+      explorer({ vid: L.vid, name: "Bot", ts: L.curve_ts, eq: L.curve, bench: L.bench_curve, live: L.live_from, budget: state.budget, height: 210 })),
+    state.lev && L.lev === 1 && d.best_lev && h("a.card.line", { href: botLink(d.best_lev.vid) }, h("div.grow", null, h("div.small.dim", null, `Bester Hebel-Bot, Platz ${d.best_lev.rank}`), h("div.cut", null, `${d.best_lev.name} ${d.best_lev.lev}×`)), h("b." + tone(d.best_lev.ret), null, pct(d.best_lev.ret))),
+    glance(L),
+    h("section.card", null, h("div.title-row", null, h("h2", null, "Top 5"), h("a.more", { href: "#/charts" }, "Alle Bots")), d.top.slice(0, 5).map(rankRow)),
+    foldCard(x.consensus), foldCard(x.context), foldCard(x.risers || null), foldCard(x.recent))];
+}
+/** Ein Reiter nach dem anderen statt drei Listen untereinander */
+function glance(d) {
+  const tabs = [["held", "Hält", d.held], ["orders", "Handelt gleich", d.orders], ["watch", "Beobachtet", d.watch]].filter((t) => t[2].length);
+  if (!tabs.length) return h("section.card", null, h("h2", null, "Jetzt im Blick"), h("p.dim", null, "Gerade nur Bargeld. Der Bot wartet auf ein Signal."));
+  const list = h("div"), bar = h("div");
+  const show = (k) => {
+    const [key, , all] = tabs.find((t) => t[0] === k) || tabs[0];
+    state.glance = key;
+    bar.replaceChildren(chips(tabs.map((t) => [t[0], t[1]]), key, show, true));
+    const rest = all.length - 5;
+    list.replaceChildren(...all.slice(0, 5).map((x) => symLine(key === "held" ? { ...x, note: `${N0.format(x.weight * 100)} % des Portfolios` } : x,
+      key === "held" ? h("b.num." + tone(x.pnl_pct), null, pct(x.pnl_pct)) : key === "orders" ? h("div.num", null, h("b." + (x.side === "B" ? "up" : "down"), null, x.side === "B" ? "Kauf" : "Verkauf"), h("div.small.dim", null, eur(x.value, 0)))
+        : h("div.meter", { role: "img", "aria-label": `Signalstärke ${N0.format(x.power)} von 100` }, h("i", { style: `width:${x.power}%` })))),
+      ...(rest > 0 ? [h("p.small.dim", { style: "padding-top:8px" }, `und ${rest} weitere`)] : []));
+  };
+  show(state.glance);
+  return h("section.card", null, h("h2", null, "Jetzt im Blick"), bar, list);
+}
+const budgetPick = () => h("label.budget", null, "Startbudget ", h("select", { onchange: (e) => { save("budget", +e.target.value); draw(); } }, BUDGETS.map((b) => h("option", { value: String(b), selected: b === state.budget }, eur(b, 0)))));
 async function pageHome() {
   const d = await api(`overview?budget=${state.budget}&lev=${+state.lev}`), L = d.leader;
+  if (calm()) return calmHome(d, L);
+  const x = homeCards(d);
   return [
     h("div.head", null, h("h1", null, "Übersicht"), levToggle()),
     h("div.bar-row", null, budgetChips()),
@@ -196,29 +272,20 @@ async function pageHome() {
       h("div.card.panel", null, h("h2", null, "Jetzt im Blick"), insight(L, true))),
     h("div.cols", null,
       h("section.block", null, h("div.title-row", null, h("h2", null, "Top 10"), h("a.more", { href: "#/charts" }, "Alle Bots")), d.top.map(rankRow)),
-      h("div.stack", null,
-        h("section.card", null, h("h2", null, "Darauf setzen die Top 10"),
-          d.consensus.length ? d.consensus.map((x) => symLine({ ...x, note: `${x.bots} von 10 Bots halten es` }, h("div.num", null, h("div", null, eur(x.px)), h("div.small." + tone(x.day), null, pct(x.day))))) : h("div.dim", null, "Die besten Bots halten gerade nur Bargeld.")),
-        h("section.card", null, h("h2", null, "Einordnung"),
-          d.beat != null && h("div.line", null, h("div.grow", null, "Bots besser als MSCI World"), h("b", null, `${d.beat} von ${d.count}`)),
-          d.follow && h("a.line", { href: botLink(d.follow.vid) }, h("div.grow", null, h("div", null, "Den besten 3 Bots gefolgt"), h("div.small.dim", null, "jede Woche neu nachgemacht")), h("b." + tone(d.follow.ret), null, pct(d.follow.ret))),
-          d.bench && h("a.line", { href: botLink(d.bench.vid) }, h("div.grow", null, "MSCI World gehalten"), h("b." + tone(d.bench.ret), null, pct(d.bench.ret)))),
-        d.risers.length > 0 && h("section.card", null, h("h2", null, "Aufsteiger des Tages"), d.risers.map((x) => h("a.line", { href: botLink(x.vid) }, move(x), h("div.grow.name-row", null, h("span.cut", null, x.name), tag(x)), h("span.dim", null, "Platz " + x.rank)))))),
-    h("section.block", { style: "margin-top:34px" }, h("h2", null, "Letzte Trades der Top 10"),
-      d.recent.length ? h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, h("th", null, "Trade"), h("th.desk", null, "Bot"), h("th.num", null, "Betrag"), h("th.num", null, "Gewinn"))),
-        h("tbody", null, d.recent.map((t) => h("tr", null, h("td.trade", null, h("b." + (t.side === "B" ? "up" : "down"), null, t.side === "B" ? "Kauf " : "Verkauf "), t.name, h("div.small.dim", null, when(t.ts, true))),
-          h("td.desk", null, h("a", { href: botLink(t.vid) }, h("span.dim", null, t.rank + " "), t.bot)), h("td.num", null, eur(t.value, 0)), h("td.num." + tone(t.pnl), null, t.pnl == null ? "" : sgn(t.pnl))))))) : h("div.empty", null, "Noch keine Trades.")),
+      h("div.stack", null, x.consensus, x.context, x.risers)),
+    x.recent,
   ];
 }
 
 const PERIODS = [["all", "Gesamt"], ["live", "Live"], ["1d", "1T"], ["1w", "1W"], ["1m", "1M"], ["3m", "3M"], ["6m", "6M"]];
 const pick = (label, items, key) => h("select", { "aria-label": label, onchange: (e) => { state[key] = e.target.value; draw(); } }, items.map(([v, t]) => h("option", { value: v, selected: state[key] === v }, t)));
+const metricPick = () => pick("Wertung", [["ret", "Nach Rendite"], ["sharpe", "Nach Rendite je Risiko"], ["adjusted", "Nach Sternen"]], "metric");
 async function pageCharts() {
   const q = `lev=${+state.lev}&period=${state.period}&metric=${state.metric}`;
   const head = [
     h("div.head", null, h("h1", null, "Charts"), chips([["list", "Rangliste"], ["matrix", "Budgetvergleich"]], state.view, (v) => { state.view = v; draw(); }, true)),
   ];
-  const filters = (...more) => h("div.bar-row", null, chips(PERIODS, state.period, (v) => { state.period = v; draw(); }, true), pick("Wertung", [["ret", "Nach Rendite"], ["sharpe", "Nach Rendite je Risiko"]], "metric"), ...more, levToggle());
+  const filters = (...more) => h("div.bar-row", null, chips(PERIODS, state.period, (v) => { state.period = v; draw(); }, true), metricPick(), ...more, levToggle());
   if (state.view === "matrix") {
     const d = await api("matrix?" + q), show = (v) => (state.metric === "sharpe" ? N2.format(v) : pct(v));
     const flat = d.rows.flatMap((r) => r.vals), hi = Math.max(...flat.map(Math.abs), 1e-9);
@@ -233,20 +300,22 @@ async function pageCharts() {
   const rows = await api(`ranking?budget=${state.budget}&${q}&cmp=${state.cmp}&cat=${encodeURIComponent(state.cat)}`);
   if (state.metric === "sharpe") rows.forEach((x) => (x.byRisk = true));
   if (state.metric !== "ret" || state.period !== "all") rows.forEach((x) => (x.part = true)); // Bestplätze gelten für die Gesamtrendite
-  const list = h("div"), cats = ["Momentum", "Trend", "Rücksetzer", "Faktoren", "Lernend", "Saison", "Stundentakt", "Meta", "Vergleich"];
+  const list = h("div" + (calm() ? ".card" : "")), cats = ["Momentum", "Trend", "Rücksetzer", "Faktoren", "Lernend", "Saison", "Stundentakt", "Meta", "Vergleich"];
   const fill = () => {
     const f = state.find.toLowerCase(), hit = rows.filter((x) => (x.name + " " + x.cat + " " + x.family).toLowerCase().includes(f));
     list.replaceChildren(...(hit.length ? hit.map(rankRow) : [h("div.empty", null, "Kein Bot passt zu dieser Suche.")]));
   };
   fill();
-  return [...head, h("div.bar-row", { style: "margin-bottom:12px" }, budgetChips()),
-    filters(pick("Kategorie", [["", "Alle Kategorien"], ...cats.map((c) => [c, c])], "cat"), pick("Bewegung gegenüber", [["1", "Zum Vortag"], ["5", "Zur Vorwoche"]], "cmp"),
-      h("input", { type: "search", placeholder: "Suchen", "aria-label": "Bots durchsuchen", value: state.find, oninput: (e) => { state.find = e.target.value; fill(); } })), list];
+  const selects = [pick("Kategorie", [["", "Alle Kategorien"], ...cats.map((c) => [c, c])], "cat"), pick("Bewegung gegenüber", [["1", "Zum Vortag"], ["5", "Zur Vorwoche"]], "cmp"),
+      h("input", { type: "search", placeholder: "Suchen", "aria-label": "Bots durchsuchen", value: state.find, oninput: (e) => { state.find = e.target.value; fill(); } })];
+  if (calm()) return [...head, h("div.stack", null, h("section.card.tools", null, budgetPick(), chips(PERIODS, state.period, (v) => { state.period = v; draw(); }, true), fold("Suchen und filtern", h("div.bar-row", null, metricPick(), selects), false, "filter")), list)];
+  return [...head, h("div.bar-row", { style: "margin-bottom:12px" }, budgetChips()), filters(selects), list];
 }
 
 const RANGES = [["1w", "1W", 7], ["1m", "1M", 31], ["3m", "3M", 92], ["6m", "6M", 183], ["max", "Max", 1e5]];
 /** Verlauf mit zwei Schiebereglern. Die Notiz darunter erklärt den gewählten Zeitraum, onWindow bekommt ihn für die Historie. */
-function explorer({ vid, name, ts, eq, bench, live, budget, height, full }, onWindow) {
+function explorer(o, onWindow) { return calm() ? slider(o, onWindow) : classic(o, onWindow); }
+function classic({ vid, name, ts, eq, bench, live, budget, height, full }, onWindow) {
   const n = ts.length, win = state.win?.vid === vid ? state.win : (state.win = { vid, from: 0, to: null });
   const near = (t) => { const i = ts.findIndex((x) => x >= t); return i < 0 ? n - 1 : i; };
   let a = win.from ? near(win.from) : 0, z = win.to ? near(win.to) : n - 1, asked = 0, timer, frame;
@@ -293,6 +362,61 @@ function explorer({ vid, name, ts, eq, bench, live, budget, height, full }, onWi
   sync(); paint(); load();
   return h("div", null, top, chart, legend([["var(--accent)", name], ...(bench ? [["var(--muted)", "MSCI World gehalten"]] : [])]), h("div.brush", null, h("div.mini", null, mini, left, right), from, to), quick, note);
 }
+/** Neues Design: Die Griffe sitzen direkt unter dem Graphen auf derselben Zeitachse */
+function slider({ vid, name, ts, eq, bench, live, budget, height, full }, onWindow) {
+  const n = ts.length, win = state.win?.vid === vid ? state.win : (state.win = { vid, from: 0, to: null });
+  const near = (t) => { const i = ts.findIndex((x) => x >= t); return i < 0 ? n - 1 : i; };
+  let first, a, z, asked = 0, timer, line;
+  const zoom = (key) => { win.view = key; first = Math.min(near(ts[n - 1] - RANGES.find((r) => r[0] === key)[2] * 86400), Math.max(0, n - 3)); };
+  zoom(win.view || "max");
+  a = Math.max(first, win.from ? near(win.from) : first);
+  z = win.to ? near(win.to) : n - 1;
+  if (z <= a) { a = first; z = n - 1; }
+  const head = h("div"), chart = h("div.plot"), note = h("div.note", { "aria-live": "polite" }), quick = h("div"), key = h("div"), left = h("div.veil.l"), right = h("div.veil.r");
+  const where = (i) => (i - first) / (n - 1 - first), css = (f) => `calc(${GRIP / 2}px + (100% - ${GRIP}px) * ${f.toFixed(5)})`;
+  const sync = () => {
+    const base = a ? eq[a] : budget, diff = eq[z] - base;
+    head.replaceChildren(h("div.big", null, eur(eq[z])), h("div.delta." + tone(diff), null, `${sgn(diff)} (${pct(eq[z] / base - 1)})`), h("div.small.dim", null, `${when(ts[a])} bis ${z === n - 1 ? "heute" : when(ts[z])}`));
+    for (const el of [from, to]) { el.min = String(first); el.value = String(el.get()); el.setAttribute("aria-valuetext", `${when(ts[el.get()])}, ${eur(eq[el.get()])}`); }
+    left.style.width = css(where(a)); right.style.width = css(1 - where(z));
+    left.hidden = a === first; right.hidden = z === n - 1;
+  };
+  const paint = () => {
+    const v = eq.slice(first), ser = [{ name: "Bot", vals: v, color: "var(--accent)", area: true }];
+    if (bench) { const k = first ? v[0] / bench[first] : 1; ser.push({ name: "MSCI World", vals: bench.slice(first).map((x) => x * k), color: "var(--muted)" }); }
+    line = lineChart(ts.slice(first), ser, { height, live, base: first ? v[0] : budget, bare: true });
+    chart.replaceChildren(line, left, right);
+    quick.replaceChildren(chips(RANGES.map((r) => [r[0], r[1]]), win.view, (r) => { zoom(r); a = first; z = n - 1; sync(); paint(); load(); }, true));
+  };
+  const load = async () => {
+    const my = ++asked, w = { from: a ? ts[a] : 0, to: z < n - 1 ? ts[z] : null };
+    Object.assign(win, w);
+    note.classList.add("wait");
+    try {
+      const p = await api(`period?vid=${encodeURIComponent(vid)}&budget=${budget}&from=${w.from}${w.to ? "&to=" + w.to : ""}`);
+      if (my !== asked) return;
+      const tile = (t, x) => x && h("div", null, h("div.small.dim", null, t), h("div.cut", null, x.name), h("b." + tone(x.gain), null, sgn(x.gain)));
+      const up = p.parts.find((x) => x.gain > 0.5), down = p.parts.findLast((x) => x.gain < -0.5);
+      key.replaceChildren(legend([["var(--accent)", `${name} ${pct(p.ret)}`], ...(p.bench != null ? [["var(--muted)", `MSCI World ${pct(p.bench)}`]] : [])]));
+      note.replaceChildren(h("div.duo", null, tile("Brachte am meisten", up), tile("Kostete am meisten", down)),
+        full ? fold("Was in diesem Zeitraum passiert ist", story(p, true, vid).flat(), false, "story") : h("a.more", { href: botLink(vid) }, "Bot genauer ansehen"));
+    } catch (e) { if (my === asked) note.replaceChildren(h("p.dim", null, e.message)); } finally { if (my === asked) note.classList.remove("wait"); }
+    if (my === asked) onWindow?.(w, a > 0 || z < n - 1);
+  };
+  const gap = () => Math.max(1, Math.round((n - first) / 60));
+  const range = (label, get, set) => {
+    const el = h("input", { type: "range", min: "0", max: String(n - 1), step: "1", "aria-label": label });
+    el.oninput = () => { set(+el.value); sync(); line.point?.(get() - first); clearTimeout(timer); timer = setTimeout(load, 300); };
+    const done = () => { state.busy = false; line.point?.(null); };
+    el.onpointerdown = () => (state.busy = true);
+    el.onpointerup = el.onpointercancel = el.onblur = el.onchange = done;
+    el.get = get;
+    return el;
+  };
+  const from = range("Zeitraum von", () => a, (v) => (a = Math.max(first, Math.min(v, z - gap())))), to = range("Zeitraum bis", () => z, (v) => (z = Math.min(n - 1, Math.max(v, a + gap()))));
+  sync(); paint(); load();
+  return h("div", null, head, chart, h("div.brush.grips", null, h("div.rail"), from, to), quick, key, note);
+}
 /** Kurze Notiz: Was hat den Zeitraum geprägt? */
 function story(p, full, vid) {
   const up = p.parts.filter((x) => x.gain > 0.5), down = p.parts.filter((x) => x.gain < -0.5).reverse(), out = [], b = (t) => h("b", null, t);
@@ -311,6 +435,48 @@ function story(p, full, vid) {
     out.push(h("p.small.dim", { style: "margin-top:8px" }, `${p.trades} Trades, ${eur(p.fees)} Gebühren${p.interest != null && p.interest < -0.5 ? `, ${eur(-p.interest)} Kreditzinsen` : ""}. Gebühren und Dividenden sind in den Beiträgen enthalten.`));
   } else out.push(h("a.more", { href: botLink(vid) }, p.trades ? `${p.trades} Trades in diesem Zeitraum ansehen` : "Bot in diesem Zeitraum ansehen"));
   return out;
+}
+const CLASS = ["", "sehr niedrig", "niedrig", "eher niedrig", "mittel", "erhöht", "hoch", "sehr hoch"];
+/** Einstufung auf einen Blick, dahinter die genauen Kennzahlen neben denen des MSCI World */
+function riskCard(p) {
+  const b = p.bot, m = p.bench || {}, share = (x) => (N1.format(x * 100) + " %").replace("-", "−"), num = (x) => N2.format(x).replace("-", "−"), days = (x) => `${N0.format(x)} ${x === 1 ? "Tag" : "Tage"}`;
+  // [Kennzahl, Name, Darstellung, besser ist mehr (1) oder weniger (-1), Erklärung]
+  const table = (rows) => h("div.figs", null, h("div.fig.top", null, h("span"), h("span.num", null, "Bot"), h("span.num", null, p.bench ? "MSCI" : "")),
+    rows.filter(([k]) => b[k] != null).map(([k, label, f, dir, why]) => h("div.fig", null, h("span", null, h("b", null, label), h("span.small.dim", null, why)),
+      h("b.num." + (dir && m[k] != null && Math.abs(b[k] - m[k]) > 1e-4 ? ((b[k] - m[k]) * dir > 0 ? "up" : "down") : "same"), null, f(b[k])), h("span.num.dim", null, m[k] != null ? f(m[k]) : ""))));
+  const c = p.copy, line = (t, why, v) => h("div.fig.two", null, h("span", null, h("b", null, t), h("span.small.dim", null, why)), h("b.num", null, v));
+  const times = m.vol > 1e-4 ? b.vol / m.vol : null;
+  return h("section.card.risk", null, h("h2", null, "Risiko und Bewertung"),
+    !p.risk ? h("p.dim", null, `Eine Einstufung gibt es ab ${p.enough} Handelstagen mit Positionen.`) : [
+      h("div.grade", null, h("div", null, h("div.small.dim", null, "Risikoklasse"), h("div.mark", null, String(p.risk), h("span.dim", null, " von 7"))), h("div", null, h("div.small.dim", null, "Bewertung"), h("div.mark.stars", { role: "img", "aria-label": `${p.stars} von 5 Sternen` }, "★".repeat(p.stars), h("span", null, "★".repeat(5 - p.stars))))),
+      h("div.scale", { "aria-hidden": "true" }, [1, 2, 3, 4, 5, 6, 7].map((k) => h("i", { class: k === p.risk ? "on" : k < p.risk ? "low" : "" }))),
+      h("p", null, `Das Risiko ist ${CLASS[p.risk]}. `, times != null && `Der Bot schwankte ${N1.format(times)}‑mal so stark wie der MSCI World. `, `Zwischendurch lag er ${share(-b.drawdown)} unter seinem Höchststand.`)],
+    b.vol != null && [
+      fold("Schwankung und Verluste", table([
+        ["vol", "Volatilität", share, -1, "Übliche Schwankung, auf ein Jahr gerechnet"],
+        ["drawdown", "Größter Rückgang", share, 1, "Vom Höchststand bis zum tiefsten Tagesschluss danach"],
+        ["water", "Längste Durststrecke", days, -1, "Handelstage bis zum nächsten Höchststand"],
+        ["var", "Value at Risk 95 %", share, 1, "An 19 von 20 Tagen war der Verlust kleiner"],
+        ["es", "Expected Shortfall 95 %", share, 1, "Mittlerer Verlust an den schlechtesten 5 % der Tage"],
+        ["worst_month", "Schwächster Monat", pct, 1, "Ergebnis des schlechtesten Kalendermonats"],
+        ["months", "Monate im Plus", share, 1, "Anteil der Monate mit Gewinn"]]), false, "risk-loss"),
+      fold("Ertrag für das Risiko", table([
+        ["sharpe", "Sharpe Ratio", num, 1, "Ertrag je Einheit Schwankung, über 1 gilt als gut"],
+        ["sortino", "Sortino Ratio", num, 1, "Wie Sharpe, zählt aber nur Schwankung nach unten"],
+        ["calmar", "Calmar Ratio", num, 1, "Jahresrendite geteilt durch den größten Rückgang"],
+        ["adjusted", "Risikobereinigte Rendite", pct, 1, "Rendite nach Abzug für Schwankung, Grundlage der Sterne"]]), false, "risk-return"),
+      p.bench && fold("Verhältnis zum MSCI World", table([
+        ["beta", "Beta", num, 0, "2 heißt: bewegt sich doppelt so stark wie der Markt"],
+        ["alpha", "Alpha im Jahr", pct, 0, "Mehrertrag, den die Marktbewegung nicht erklärt"],
+        ["corr", "Korrelation", num, 0, "1 heißt Gleichlauf mit dem Markt, 0 keinen Zusammenhang"],
+        ["info", "Information Ratio", num, 0, "Vorsprung zum Markt, gemessen an seiner Beständigkeit"]]), false, "risk-market"),
+      fold("Aufwand beim Nachmachen", h("div.figs", null,
+        line("Trades im Monat", "So oft müsstest du selbst handeln", N1.format(c.per_month)),
+        line("Gebühren", "Bisher gezahlt, gemessen am Startbudget", share(c.cost)),
+        line("Positionen", "So viele Werte hält er heute", N0.format(c.positions)),
+        line("Größte Position", "Anteil am Portfolio, zeigt die Klumpung", share(c.top)),
+        c.profit_factor != null && line("Profitfaktor", "Gewinne geteilt durch Verluste aller Verkäufe", num(c.profit_factor))), false, "risk-copy"),
+      fold("So wird bewertet", h("p.small.dim", null, `Die Risikoklasse nutzt die Rechenweise und Stufen für das Marktrisiko aus den EU-Basisinformationsblättern, die Fonds und ETFs beilegen. Die Sterne folgen dem Prinzip von Morningstar: Schwankung wird von der Rendite abgezogen, dann bekommen die besten 10 % aller Bots mit diesem Startbudget 5 Sterne, die nächsten 22,5 % 4, die mittleren 35 % 3, die nächsten 22,5 % 2 und der Rest 1. Die Vorbilder rechnen mit mehreren Jahren, hier sind es ${p.days} Handelstage. Ein risikofreier Zins ist nicht abgezogen.`), false, "risk-how")]);
 }
 async function pageBot(vid) {
   const key = encodeURIComponent(vid), budget = state.budget, d = await api(`bot?vid=${key}&budget=${budget}&lev=${+state.lev}`);
@@ -343,27 +509,41 @@ async function pageBot(vid) {
   };
   more.onclick = act(() => page(false));
   const post = (path, body, msg) => act(async () => { await api(path, body); toast(msg); await draw(); });
-  return [
-    h("div", { style: "margin-bottom:12px" }, h("a.more", { href: "#/charts" }, "Zu den Charts")),
-    h("div.head", { style: "margin-bottom:12px" }, h("h1.name-row", { style: "flex-wrap:wrap" }, d.name, tag(d), d.paused && h("span.tag", null, "Pausiert")),
-      h("div.actions", null, h("button.btn", { type: "button", onclick: post("pause", { vid, budget: state.budget, on: !d.paused }, d.paused ? "Bot läuft weiter" : "Bot pausiert") }, d.paused ? "Fortsetzen" : "Pausieren"),
+  const place = d.cat === "Vergleich" ? "Vergleichswert" : `Platz ${d.rank.rank} von ${d.field}`;
+  const graph = (height) => explorer({ vid, name: calm() ? "Bot" : "Dieser Bot", ts: d.ts, eq: d.eq, bench: d.bench, live: d.live_from, budget: d.budget, height, full: true }, showTrades);
+  const x = {
+    risk: riskCard(d.profile),
+    actions: h("div.actions", null, h("button.btn", { type: "button", onclick: post("pause", { vid, budget: state.budget, on: !d.paused }, d.paused ? "Bot läuft weiter" : "Bot pausiert") }, d.paused ? "Fortsetzen" : "Pausieren"),
         h("button.btn", { type: "button", onclick: ask("Wirklich neu starten?", post("reset", { vid, budget: state.budget }, "Bot startet mit frischem Geld")) }, "Zurücksetzen"),
         h("button.btn", { type: "button", onclick: () => { state.draft = { family: d.fkey, params: { ...d.params }, lev: d.lev }; location.hash = "#/settings"; } }, "Als Vorlage"),
-        d.custom && h("button.btn.bad", { type: "button", onclick: ask("Wirklich löschen?", act(async () => { await api("variant-delete", { vid }); toast("Variante gelöscht"); location.hash = "#/charts"; })) }, "Löschen"))),
-    h("div.bar-row", null, budgetChips()),
-    h("div.cols", { style: "margin-bottom:34px" },
-      h("div", { style: "min-width:0" }, h("div.dim", null, d.cat === "Vergleich" ? "Vergleichswert" : `Platz ${d.rank.rank} von ${d.field}`), h("div.big", null, eur(d.equity)), explorer({ vid, name: "Dieser Bot", ts: d.ts, eq: d.eq, bench: d.bench, live: d.live_from, budget: d.budget, height: 310, full: true }, showTrades),
-        h("section.block", { style: "margin-top:32px" }, h("h2", null, "Portfolio heute"),
+        d.custom && h("button.btn.bad", { type: "button", onclick: ask("Wirklich löschen?", act(async () => { await api("variant-delete", { vid }); toast("Variante gelöscht"); location.hash = "#/charts"; })) }, "Löschen")),
+    held: h("section.block", { style: "margin-top:32px" }, h("h2", null, "Portfolio heute"),
           d.held.length ? h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, h("th", null, "Wert"), h("th.num.desk", null, "Stück"), h("th.num.desk", null, "Einstand"), h("th.num", null, "Kurswert"), h("th.num", null, "Gewinn"))),
             h("tbody", null, d.held.map((x) => h("tr", null, h("td.trade", null, h("b", null, x.name), h("div.small.dim", null, `${N0.format(x.weight * 100)} % Anteil`)), h("td.num.desk", null, QTY.format(x.qty)), h("td.num.desk", null, eur(x.avg)), h("td.num", null, eur(x.value)), h("td.num." + tone(x.pnl), null, sgn(x.pnl), h("div.small", null, pct(x.pnl_pct))))),
               h("tr", null, h("td.dim", null, d.cash < 0 ? "Kredit für den Hebel" : "Bargeld"), h("td.desk"), h("td.desk"), h("td.num", null, eur(d.cash)), h("td"))))) : h("div.empty", null, `Gerade keine Position. ${eur(d.cash)} liegen bereit.`)),
-        h("section.block", { style: "margin-top:34px" }, h("h2", null, "Trading-Historie"), caption, table, more)),
-      h("div.stack", null,
-        (d.orders.length > 0 || d.watch.length > 0) && h("section.card.panel", null, h("h2", null, "Im Blick"), insight(d)),
-        h("section.card", null, h("h2", null, "Kennzahlen"), h("dl.stats", null, stat("Rendite gesamt", pct(st.ret), tone(st.ret)), stat("Seit Live-Start", pct(st.live), tone(st.live)), stat("Größter Rückgang", pct(st.drawdown)), stat("Rendite je Risiko", st.sharpe == null ? "–" : N2.format(st.sharpe)),
+    trades: h("section.block", { style: "margin-top:34px" }, h("h2", null, "Trading-Historie"), caption, table, more),
+    watch: (d.orders.length > 0 || d.watch.length > 0) && h("section.card.panel", null, h("h2", null, "Im Blick"), insight(d)),
+    stats: h("section.card", null, h("h2", null, "Kennzahlen"), h("dl.stats", null, stat("Rendite gesamt", pct(st.ret), tone(st.ret)), stat("Seit Live-Start", pct(st.live), tone(st.live)), stat("Größter Rückgang", pct(st.drawdown)), stat("Rendite je Risiko", st.sharpe == null ? "–" : N2.format(st.sharpe)),
           stat("Trefferquote", st.win == null ? "–" : N0.format(st.win * 100) + " %"), stat("Trades", N0.format(st.trades)), stat("Gebühren", eur(st.fees)), stat("Bester Tag", pct(st.best_day)))),
-        h("section.card", null, h("h2", null, "Rendite je Startbudget"), d.budgets.map((b) => { const w = Math.abs(b.ret) / maxB * span; return h("button.bbar" + (b.budget === state.budget ? ".on" : ""), { type: "button", onclick: () => { save("budget", b.budget); draw(); } }, h("span", null, kilo(b.budget)), h("span.track", null, h("i", { style: `width:${w}%;left:${b.ret >= 0 ? zero : zero - w}%;background:var(--${b.ret >= 0 ? "accent" : "down"});border-radius:${b.ret >= 0 ? "0 4px 4px 0" : "4px 0 0 4px"}` })), h("span.num", null, pct(b.ret))); })),
-        h("section.card", null, h("h2", null, d.family), h("p.dim", { style: "margin-bottom:8px" }, d.desc), Object.entries(d.params).map(([k, v]) => h("div.line", null, h("div.grow.dim", null, d.labels[k]), h("b", null, option(k, v)))), h("div.line", null, h("div.grow.dim", null, "Entscheidet"), h("b", null, d.tf === "h" ? "stündlich" : "täglich"))))),
+    budgets: h("section.card", null, h("h2", null, "Rendite je Startbudget"), d.budgets.map((b) => { const w = Math.abs(b.ret) / maxB * span; return h("button.bbar" + (b.budget === state.budget ? ".on" : ""), { type: "button", onclick: () => { save("budget", b.budget); draw(); } }, h("span", null, kilo(b.budget)), h("span.track", null, h("i", { style: `width:${w}%;left:${b.ret >= 0 ? zero : zero - w}%;background:var(--${b.ret >= 0 ? "accent" : "down"});border-radius:${b.ret >= 0 ? "0 4px 4px 0" : "4px 0 0 4px"}` })), h("span.num", null, pct(b.ret))); })),
+    about: h("section.card", null, h("h2", null, d.family), h("p.dim", { style: "margin-bottom:8px" }, d.desc), Object.entries(d.params).map(([k, v]) => h("div.line", null, h("div.grow.dim", null, d.labels[k]), h("b", null, option(k, v)))), h("div.line", null, h("div.grow.dim", null, "Entscheidet"), h("b", null, d.tf === "h" ? "stündlich" : "täglich"))),
+  };
+  if (calm()) return [h("div.stack", null,
+    h("section.card.lead", null, h("div.lead-top", null, budgetPick(), h("span.chip", null, place)), h("div.who", null, h("span.cut", null, d.name), tag(d), d.paused && h("span.tag", null, "Pausiert")), graph(230)),
+    x.risk, foldCard(x.held, true), x.watch && foldCard(x.watch), foldCard(x.trades, true), foldCard(x.stats), foldCard(x.budgets), foldCard(x.about, false, "about"),
+    foldCard(h("section", null, h("h2", null, "Bot verwalten"), x.actions)))];
+  return [
+    h("div", { style: "margin-bottom:12px" }, h("a.more", { href: "#/charts" }, "Zu den Charts")),
+    h("div.head", { style: "margin-bottom:12px" }, h("h1.name-row", { style: "flex-wrap:wrap" }, d.name, tag(d), d.paused && h("span.tag", null, "Pausiert")),
+      x.actions),
+    h("div.bar-row", null, budgetChips()),
+    h("div.cols", { style: "margin-bottom:34px" },
+      h("div", { style: "min-width:0" }, h("div.dim", null, place), h("div.big", null, eur(d.equity)), graph(310),
+        x.held,
+        x.trades),
+      h("div.stack", null,
+        x.risk,
+        x.watch,         x.stats,         x.budgets,         x.about)),
   ];
 }
 /** Zweites Antippen bestätigt, ohne Browserdialog */
@@ -398,7 +578,7 @@ async function pageSettings() {
   setM(form.months);
   const apply = act(async () => { await api("settings", form); await api("rebuild", {}); toast("Alle Bots werden neu gerechnet"); location.hash = "#/"; });
   // Eigene Variante
-  const draft = state.draft || { family: "momentum", params: {}, lev: 1 };
+  const jump = Boolean(state.draft), draft = state.draft || { family: "momentum", params: {}, lev: 1 };
   state.draft = null;
   const grid = h("div.form-grid"), desc = h("p.dim.small");
   const names = Object.fromEntries([...c.universe, ...c.extra].map((x) => [x.sym, x.name]));
@@ -455,7 +635,7 @@ async function pageSettings() {
   };
   fillSyms();
   const seek = h("input.wide", { type: "search", placeholder: "Werte suchen", "aria-label": "Werte suchen", oninput: (e) => { needle = e.target.value.trim().toLowerCase(); if (!needle) list.replaceChildren(); fillSyms(); } });
-  return [h("div.head", null, h("h1", null, "Einstellungen")), h("div.settings", null,
+  const cards = [
     h("section.card", null, h("h2", null, "Rückrechnung und Kosten"),
       field("Zurückrechnen", mlabel), h("input", { type: "range", min: "1", max: "23", value: String(form.months), "aria-label": "Monate zurückrechnen", oninput: (e) => setM(e.target.value) }),
       field("Gebühr je Trade in Euro", number("fee", 0.5, 50), "Trade Republic nimmt 1 Euro."),
@@ -475,8 +655,12 @@ async function pageSettings() {
       h("div.actions", { style: "margin-top:12px" }, h("button.btn.main", { type: "button", onclick: moveTo(() => path.value.trim()) }, "Daten verschieben"), !c.storage.default && h("button.btn", { type: "button", onclick: moveTo(() => "") }, "Zurück zum Standard"))),
     h("section.card", null, h("h2", null, "Aktien und ETFs"), h("p.dim.small", { style: "margin-bottom:6px" }, "Änderungen gelten nach dem Neurechnen. Eigene Werte brauchen das Yahoo-Kürzel einer Notierung in Euro."), seek, list,
       h("div.actions", { style: "margin:14px 0" }, sym, sname, kind, h("button.btn", { type: "button", onclick: () => { const v = sym.value.trim().toUpperCase(); if (!v) return toast("Bitte ein Kürzel eingeben"); form.extra.push({ sym: v, name: sname.value.trim() || v, kind: kind.value }); sym.value = sname.value = ""; fillSyms(); } }, "Hinzufügen")),
-      h("button.btn.main", { type: "button", onclick: ask("Wirklich alles neu rechnen?", apply) }, "Speichern und neu rechnen")),
-    h("section.card", null, h("h2", null, "Darstellung"), field("Heller Modus", toggle("", document.documentElement.dataset.theme === "light", (on) => { localStorage.theme = document.documentElement.dataset.theme = on ? "light" : "dark"; themeColor(); })), field("Hebel-Bots anzeigen", toggle("", state.lev, (v) => { setLev(v); api("settings", { leverage: v }).catch((e) => toast(e.message)); }))))];
+      h("button.btn.main", { type: "button", onclick: ask("Wirklich alles neu rechnen?", apply) }, "Speichern und neu rechnen"))];
+  const look = h("section.card", null, h("h2", null, "Darstellung"), field("Heller Modus", toggle("", document.documentElement.dataset.theme === "light", (on) => { localStorage.theme = document.documentElement.dataset.theme = on ? "light" : "dark"; themeColor(); })), field("Hebel-Bots anzeigen", toggle("", state.lev, (v) => { setLev(v); api("settings", { leverage: v }).catch((e) => toast(e.message)); })));
+  look.append(field("Neues Handy-Design", toggle("", document.documentElement.dataset.design === "neu", (on) => { localStorage.design = document.documentElement.dataset.design = on ? "neu" : "alt"; themeColor(); draw(); }), "Aus zeigt auf dem iPhone wieder die bisherige Ansicht."));
+  const asof = h("p.small.dim", null, `${status.asof ? `Kurse von ${when(status.asof, true)}. ` : ""}${status.phase === "ok" && status.text !== "Aktuell" ? status.text : ""}`);
+  if (calm()) return [h("div.settings", null, foldCard(look, true), cards.map((x) => foldCard(x, x.id === "variante" && jump)), asof)];
+  return [h("div.head", null, h("h1", null, "Einstellungen")), h("div.settings", null, cards, look, asof)];
 }
 
 // ---------------------------------------------------------------- Ablauf
@@ -486,11 +670,15 @@ async function draw() {
   const my = ++seq, [, page = "", arg = ""] = location.hash.split("/"), key = page + arg, fresh = key !== route;
   document.querySelectorAll("#nav a").forEach((a) => { const on = a.dataset.page === page || (page === "bot" && a.dataset.page === "charts"); a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
   main.classList.add("busy");
+  $("#title").textContent = page === "bot" ? "Bot" : (NAV.find((x) => x[0] === page) || NAV[0])[2];
+  $("#back").hidden = page !== "bot";
+  $("#slot").replaceChildren(...(["", "charts"].includes(page) ? [levToggle()] : []));
   try {
     const pages = { "": pageHome, charts: pageCharts, bot: () => pageBot(decodeURIComponent(arg)), markt: pageMarket, settings: pageSettings };
     const jump = state.draft, kids = await (pages[page] || pageHome)();
     if (my !== seq) return;
     main.replaceChildren(...kids.flat(9).filter(Boolean));
+    if (calm()) main.querySelectorAll(".head h1, .head .switch, .head + .bar-row > .switch").forEach((x) => x.remove()); // steht schon in der Leiste
     $("#tip").hidden = true;
     if (fresh) { scrollTo(0, 0); route = key; }
     if (page === "settings" && jump) $("#variante").scrollIntoView();
@@ -523,6 +711,8 @@ async function tick() {
 }
 $("#nav").append(h("div.brand", null, "Sim-Broker"), ...NAV.map(([p, i, t]) => h("a", { href: "#/" + p, "data-page": p }, icon(i), h("span", null, t))), h("div.state"));
 themeColor();
+$("#back").onclick = () => (location.hash = "#/charts");
+narrow.addEventListener("change", draw);
 addEventListener("hashchange", draw);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
 draw();

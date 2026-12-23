@@ -91,7 +91,7 @@ class Handler(BaseHTTPRequestHandler):
             lev = a.get("lev", "1") == "1"
             period = a.get("period", "all")
             metric = a.get("metric", "ret")
-            if budget not in BUDGETS or period not in PERIODS or metric not in ("ret", "sharpe"):
+            if budget not in BUDGETS or period not in PERIODS or metric not in ("ret", "sharpe", "adjusted"):
                 raise ValueError("Ungültiger Filter")
             if what == "overview":
                 out = s.overview(budget, lev)
