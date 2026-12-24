@@ -827,7 +827,7 @@ async function pageMarket() {
   return [h("div.head", null, h("h1", null, "Märkte"), h("input", { type: "search", placeholder: "Suchen", "aria-label": "Werte suchen", oninput: (e) => { needle = e.target.value.trim().toLowerCase(); fill(); } })), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, cols.map(([k, t], i) => h("th" + (i ? ".num" : ""), null, h("button", { type: "button", style: "font-weight:600", onclick: () => { dir = sort === k ? -dir : -1; sort = k; fill(); } }, t))), h("th.desk"))), body))];
 }
 
-const OPTIONS = { takt: { 1: "täglich", 5: "wöchentlich", 21: "monatlich" }, pool: { alle: "Aktien und ETFs", aktien: "nur Aktien", etf: "nur ETFs" }, risiko: { 0: "nein", 1: "ja" } };
+const OPTIONS = { takt: { 1: "täglich", 5: "wöchentlich", 21: "monatlich" }, pool: { alle: "Aktien und große ETFs", aktien: "nur Aktien", etf: "große ETFs", rohstoffe: "nur Rohstoffe", breit: "alle ETFs, Anleihen und Rohstoffe" }, risiko: { 0: "nein", 1: "ja" } };
 const option = (k, v) => OPTIONS[k]?.[v] ?? (typeof v === "number" ? QTY.format(v) : v);
 async function pageSettings(_, v) {
   const c = await load("settings"), form = { months: c.months, fee: c.fee, spread: c.spread, rate: c.rate, off: [...c.off], extra: [...c.extra] };
@@ -870,7 +870,7 @@ async function pageSettings(_, v) {
   const moveTo = (p) => act(async () => { await api("storage", { path: p() }); toast("Daten sind umgezogen"); await draw(); });
   // Werte
   const sym = h("input", { type: "text", placeholder: "Kürzel, z. B. BAYN.DE", "aria-label": "Yahoo-Kürzel" }), sname = h("input", { type: "text", placeholder: "Name", "aria-label": "Name" });
-  const kind = h("select", { "aria-label": "Art" }, [["stock", "Aktie"], ["etf", "ETF"], ["safe", "Sicherer Hafen"]].map(([v, t]) => h("option", { value: v }, t)));
+  const kind = h("select", { "aria-label": "Art" }, [["stock", "Aktie"], ["etf", "ETF"], ["safe", "Sicherer Hafen"], ["raw", "Rohstoff"]].map(([v, t]) => h("option", { value: v }, t)));
   let needle = "";
   // Heißt der Wert bei Yahoo ganz anders, ist vielleicht das Kürzel falsch
   const words = (t) => t.toLowerCase().normalize("NFD").replace(/[^a-z0-9 ]/g, " ").split(" ").filter((w) => w.length > 2);

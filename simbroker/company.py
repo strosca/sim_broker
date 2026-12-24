@@ -231,5 +231,56 @@ VGWD.DE|vanguard.com|Weit gestreute Firmen aus aller Welt mit überdurchschnittl
 EUNH.DE|ishares.com|Staatsanleihen aus der Eurozone. Fallen, wenn die Zinsen steigen.
 IS04.DE|ishares.com|US-Staatsanleihen mit mehr als 20 Jahren Laufzeit. Reagieren sehr stark auf Zinsen.
 XEON.DE|dws.com|Verzinst sich etwa wie Tagesgeld zum Euro-Leitzins und schwankt kaum. Der Parkplatz für freies Geld.
+XDEW.DE|dws.com|Die Firmen des S&P 500, aber alle mit gleichem Gewicht. Die großen Technologiekonzerne zählen hier nicht mehr als die übrigen.
+SXRU.DE|ishares.com|30 große US-Konzerne, gewichtet nach ihrem Aktienkurs.
+XRS2.DE|dws.com|Rund 2.000 kleinere US-Firmen. Schwanken stärker als die Großen und hängen mehr an der US-Wirtschaft.
+EXS3.DE|ishares.com|50 mittelgroße deutsche Firmen, die Größenklasse unter dem DAX.
+EXS2.DE|ishares.com|30 deutsche Technologiefirmen.
+SXRW.DE|ishares.com|100 große Firmen der Londoner Börse, viele aus Energie, Bergbau, Banken und Konsum.
+IBCJ.DE|ishares.com|Große und mittlere Firmen aus Polen, vor allem Banken.
+SXR2.DE|ishares.com|Große kanadische Firmen, vor allem Banken, Energie und Bergbau.
+SXR1.DE|ishares.com|Große Firmen aus Australien, Hongkong, Singapur und Neuseeland.
+ICGA.DE|ishares.com|Große und mittlere chinesische Firmen, darunter Tencent und Alibaba.
+IQQT.DE|ishares.com|Firmen aus Taiwan. Der Chipfertiger TSMC hat den größten Anteil.
+IQQK.DE|ishares.com|Firmen aus Südkorea. Samsung Electronics und SK Hynix haben großes Gewicht.
+XMBR.DE|dws.com|Große brasilianische Firmen, vor allem Banken, Öl und Bergbau.
+XDWI.DE|dws.com|Maschinenbau, Luftfahrt, Bahn und Elektrotechnik aus Industrieländern.
+XDWS.DE|dws.com|Lebensmittel, Getränke und Haushaltswaren aus Industrieländern. Läuft oft ruhiger als der Gesamtmarkt.
+XDWC.DE|dws.com|Handel, Autos, Mode und Reisen aus Industrieländern. Amazon und Tesla haben großes Gewicht.
+XDWU.DE|dws.com|Strom-, Gas- und Wasserversorger aus Industrieländern.
+XWTS.DE|dws.com|Internet, Medien und Telefon aus Industrieländern, vor allem Alphabet und Meta.
+XDWM.DE|dws.com|Chemie, Bergbau und Baustoffe aus Industrieländern. Enthält Firmen, keine Rohstoffe selbst.
+IQQ6.DE|ishares.com|Immobilienfirmen aus Industrieländern mit laufenden Ausschüttungen.
+IQQI.DE|ishares.com|Betreiber von Stromnetzen, Leitungen, Straßen, Häfen und Flughäfen weltweit.
+IQQL.DE|ishares.com|Börsennotierte Beteiligungsgesellschaften, die Firmen kaufen und weiterverkaufen.
+IQQ0.DE|ishares.com|Aktien aus Industrieländern, so gemischt, dass die Schwankung möglichst klein bleibt.
+SPYD.DE|statestreet.com|US-Firmen, die ihre Dividende seit mindestens 20 Jahren jedes Jahr erhöht haben.
+USPY.DE|landg.com|Firmen, die Netzwerke, Daten und Geräte vor Angriffen schützen.
+NUKL.DE|vaneck.com|Uranförderer sowie Bauer und Betreiber von Kernkraftwerken.
+2B70.DE|ishares.com|Biotechnologie- und Pharmafirmen, die an der Nasdaq notiert sind.
+IQQQ.DE|ishares.com|Wasserversorger und Hersteller von Pumpen, Rohren und Aufbereitung.
+BATE.DE|landg.com|Firmen rund um Energiespeicher, von Lithiumförderern bis zu Batterie- und Autobauern.
+HTMW.DE|landg.com|Firmen, die Wasserstoff herstellen, speichern oder nutzen.
+JEDI.DE|vaneck.com|Firmen für Raketen, Satelliten und Satellitendienste.
+QUTM.DE|vaneck.com|Firmen, die an Quantencomputern und der Technik dafür arbeiten.
+ESP0.DE|vaneck.com|Spieleverlage und Hersteller von Spieletechnik.
+DAVV.DE|vaneck.com|Handelsplätze, Bitcoin-Schürfer und andere Firmen, die mit Kryptowährungen Geld verdienen.
+SLVR.DE|globalxetfs.eu|Firmen, die Silber fördern. Schwanken meist stärker als der Silberpreis.
+4COP.DE|globalxetfs.eu|Firmen, die Kupfer fördern. Hängen an Bau, Stromnetzen und Elektroautos.
+EUN5.DE|ishares.com|Anleihen solider Firmen in Euro. Etwas mehr Zins als Staatsanleihen, dafür etwas mehr Risiko.
+IBCI.DE|ishares.com|Staatsanleihen aus der Eurozone, deren Wert mit der Inflation mitwächst.
+VAGF.DE|vanguard.com|Tausende Anleihen aus aller Welt, gegen Währungsschwankungen zum Euro abgesichert.
+8PSB.DE|invesco.com|Anleihe, die mit echtem Silber hinterlegt ist. Silber schwankt deutlich stärker als Gold.
+PHPT.MI|wisdomtree.com|Anleihe, die mit echtem Platin hinterlegt ist. Gebraucht für Katalysatoren und Schmuck.
+PHPD.MI|wisdomtree.com|Anleihe, die mit echtem Palladium hinterlegt ist. Der größte Teil geht in Katalysatoren für Benziner.
+COPA.MI|wisdomtree.com|Folgt dem Kupferpreis über Terminkontrakte. Gilt als Gradmesser für die Weltwirtschaft.
+AIGI.MI|wisdomtree.com|Korb aus Kupfer, Aluminium, Zink und Nickel über Terminkontrakte.
+BRNT.MI|wisdomtree.com|Folgt dem Nordseeöl Brent über Terminkontrakte. Weicht wegen der laufenden Umschichtung vom Ölpreis in den Nachrichten ab.
+CRUD.MI|wisdomtree.com|Folgt dem US-Öl WTI über Terminkontrakte. Weicht wegen der laufenden Umschichtung vom Ölpreis in den Nachrichten ab.
+NGAS.MI|wisdomtree.com|Folgt dem US-Erdgas über Terminkontrakte. Verliert durch die laufende Umschichtung auf lange Sicht oft viel Wert.
+AIGA.MI|wisdomtree.com|Korb aus Getreide, Soja, Zucker, Kaffee und Baumwolle über Terminkontrakte.
+WEAT.MI|wisdomtree.com|Folgt dem Weizenpreis über Terminkontrakte.
+COFF.MI|wisdomtree.com|Folgt dem Preis für Arabica-Kaffee über Terminkontrakte.
+SXRS.DE|ishares.com|Breite Mischung aus Energie, Metallen und Agrarrohstoffen in einem Fonds.
 """
 ABOUT = {sym: (site, text) for sym, site, text in (line.split("|", 2) for line in TEXT.strip().splitlines())}

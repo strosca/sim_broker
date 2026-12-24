@@ -940,7 +940,7 @@ class Service:
         now = self.current()
         rows = [{**{k: x[k] for k in ("vid", "name", "lev", "rank", "ret")}, "weight": num(self.book.qty[i, b, j] * px[j] / max(now[i, b], 1))}
                 for x in self.ranking(budget, lev=lev) for i in [self.index(x["vid"])] if self.book.qty[i, b, j] > 0]
-        kinds = {"stock": "Aktie", "etf": "Aktien-ETF", "safe": "Sicherer Hafen"}
+        kinds = {"stock": "Aktie", "etf": "Aktien-ETF", "safe": "Sicherer Hafen", "raw": "Rohstoff", "more": "ETF"}
         return {"sym": sym, "name": self.names().get(sym, sym), "kind": kinds[str(m.kinds[j])], "text": ABOUT.get(sym, ("", ""))[1], "site": ABOUT.get(sym, ("", ""))[0] if m.kinds[j] == "stock" else "",
                 "px": num(px[j]), "day": num(px[j] / prev - 1), "day_ts": at(int(self.traded()[j]), 12), "today": day_of(time.time()) == int(self.traded()[j]), "month": back(21), "year": back(252), "vol": num(r.std() * np.sqrt(252)) if len(r) > 20 else None,
                 "high": num(np.nanmax(c[-252:])), "low": num(np.nanmin(c[-252:])), "holders": rows,
@@ -961,7 +961,7 @@ class Service:
         m, px, names = self.m, self.prices(), self.names()
         prev = self.prev_close()
         holders = (self.book.qty > 0).any(1).sum(0)
-        kinds = {"stock": "Aktie", "etf": "ETF", "safe": "Sicherer Hafen"}
+        kinds = {"stock": "Aktie", "etf": "ETF", "safe": "Sicherer Hafen", "raw": "Rohstoff", "more": "ETF"}
         back = lambda n: m.dC[-1 - n] if len(m.dC) > n else m.dC[0]
         return [{"sym": s, "name": names.get(s, s), "kind": kinds[str(m.kinds[j])], "px": num(px[j]), "day": num(px[j] / prev[j] - 1),
                  "month": num(px[j] / back(21)[j] - 1), "year": num(px[j] / back(252)[j] - 1), "holders": int(holders[j]), "bots": len(self.vs),
@@ -1079,7 +1079,7 @@ class Service:
                         raise ValueError("Ungültiges Kürzel")
                     if sym in {s for s, *_ in UNIVERSE}:
                         raise ValueError(f"{sym} ist schon in der Liste")
-                    ex.append({"sym": sym, "name": str(e.get("name") or sym)[:40], "kind": e["kind"] if e.get("kind") in ("stock", "etf", "safe") else "stock"})
+                    ex.append({"sym": sym, "name": str(e.get("name") or sym)[:40], "kind": e["kind"] if e.get("kind") in ("stock", "etf", "safe", "raw", "more") else "stock"})
                 c[k] = ex
         if c["push_on"] and not c["push_url"]:
             raise ValueError("Für Mitteilungen fehlt noch die ntfy-Adresse")

@@ -220,7 +220,7 @@ def dual(m, p):
     safe = m.kinds == "safe"
     W = W + top(r, safe & (r > -1), 1) * rest[:, None]
     dec = every(m, p["takt"])
-    return Signal(fill(W, dec), dec, rank100(r[-1], (m.kinds != "stock")),
+    return Signal(fill(W, dec), dec, rank100(r[-1], np.isin(m.kinds, ["etf", "safe"])),
                   notes("{:+.1f} % in " + str(p["tage"]) + " Tagen", r[-1] * 100))
 
 
@@ -391,7 +391,7 @@ def blend(m, p):
                   notes("{:.0f} % Gewicht in der Mischung", W[-1] * 100))
 
 
-POOL = ("Auswahl", "alle|aktien|etf")
+POOL = ("Auswahl", "alle|aktien|etf|rohstoffe|breit")
 TOP = ("Positionen", (1, 15, 1))
 TAKT = ("Takt", "1|5|21")
 FAMILIES = {
@@ -503,7 +503,7 @@ class Variant:
 
     def title(self, names):
         extra = dict(self.p, mixname=BLENDS.get(self.p.get("mix"), ("",))[0], wertname="Aktienkorb" if self.p.get("wert") == "KORB" else names.get(self.p.get("wert"), self.p.get("wert")),
-                     pooltxt={"aktien": " Aktien", "etf": " ETFs"}.get(self.p.get("pool"), ""),
+                     pooltxt={"aktien": " Aktien", "etf": " ETFs", "rohstoffe": " Rohstoffe", "breit": " ETFs und Rohstoffe"}.get(self.p.get("pool"), ""),
                      risikotxt=" · risikogewichtet" if self.p.get("risiko") else "")
         t = self.f["label"].format(**extra)
         return t.replace(".", ",") if self.family == "bollinger" else t
@@ -516,7 +516,7 @@ def V(family, lev=(1,), **p):
 def defaults():
     L = (1, 2, 3)
     out = []
-    for s in ("EUNL.DE", "SXR8.DE", "SXRV.DE", "EXS1.DE", "4GLD.DE", "KORB"):
+    for s in ("EUNL.DE", "SXR8.DE", "SXRV.DE", "EXS1.DE", "4GLD.DE", "8PSB.DE", "SXRS.DE", "KORB"):
         out += V("hold", L if s in ("EUNL.DE", "SXRV.DE") else (1,), wert=s)
     for n, skip, k, t, pool, r in [(126, 0, 3, 5, "alle", 0), (126, 0, 5, 21, "aktien", 0), (252, 21, 5, 21, "aktien", 0),
                                    (252, 21, 10, 21, "alle", 1), (63, 0, 3, 5, "aktien", 0), (63, 0, 5, 21, "alle", 1),
@@ -555,6 +555,12 @@ def defaults():
         out += V("follow", (1, 2) if (n, k) == (63, 3) else (1,), tage=n, anzahl=k)
     for n, k in [(63, 3), (126, 5)]:
         out += V("sweet", tage=n, anzahl=k)
+    # Dieselben Ideen wie oben ohne Einzelaktien: ETFs streuen schon in sich, Rohstoffe laufen oft anders als Aktien
+    for pool in ("etf", "breit"):
+        out += V("momentum", tage=126, pause=0, top=3, takt=5, pool=pool, risiko=0) + V("learner", horizont=10, gedaechtnis=500, daempfung=0.5, top=3, pool=pool)
+        out += V("factors", w_momentum=1, w_trend=1, w_ruhe=1, w_dip=1, top=5, takt=5, pool=pool)
+    out += V("momentum", tage=126, pause=0, top=2, takt=5, pool="rohstoffe", risiko=0)
+    out += V("trend", kurz=20, lang=100, top=3, pool="rohstoffe") + V("breakout", hoch=55, tief=20, top=3, pool="rohstoffe")
     for x in BLENDS:
         out += V("blend", (1, 2) if x in ("ruhe", "alle") else (1,), mix=x)
     return out

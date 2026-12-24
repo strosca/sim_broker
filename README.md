@@ -18,8 +18,9 @@ Auf dem iPhone die Adresse in Safari öffnen und über Teilen zum Home-Bildschir
 
 ## So wird gerechnet
 
-- **Kurse:** Yahoo Finance, 228 Aktien und ETFs in Euro (Xetra und Heimatbörsen im Euroraum), stündlich, rund 15 Minuten verzögert.
+- **Kurse:** Yahoo Finance, 279 Aktien, ETFs und Rohstoffe in Euro (Xetra und Heimatbörsen im Euroraum), stündlich, rund 15 Minuten verzögert.
 - **Graphen:** Zeiträume bis rund einen Monat zeigen 5-Minuten-Kurse, längere Stundenkurse. Yahoo liefert 5-Minuten-Kurse nur für 60 Tage, der Server hebt sie danach dauerhaft auf. Gehandelt wird damit nicht (`simbroker/fine.py`).
+- **Auswahl:** Die bisherigen ETF-Bots wählen aus 28 großen Aktien-ETFs. Länder-, Branchen- und Themen-ETFs, Anleihen und Rohstoffe kaufen nur Bots mit der Auswahl „ETFs und Rohstoffe“ oder „Rohstoffe“ (`simbroker/universe.py`).
 - **Handel:** Ein Signal zum Schluss einer Kerze wird zur Eröffnung der nächsten ausgeführt. Rückrechnung und Live-Betrieb nutzen denselben Code.
 - **Kosten:** 1 Euro je Trade wie bei Trade Republic, dazu je nach Wert 0,01 bis 0,10 % Abstand zwischen Mittelkurs und Ausführungskurs. Steuern sind nicht enthalten.
 - **Hebel:** 2× und 3× auf Kredit mit 6 % Zins im Jahr. Fällt das Eigenkapital unter 10 % der Position, wird alles verkauft.

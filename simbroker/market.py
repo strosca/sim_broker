@@ -354,7 +354,11 @@ class Market:
             return self.kinds == "stock"
         if name == "etf":
             return self.kinds == "etf"
-        return self.kinds != "safe"
+        if name == "rohstoffe":
+            return (self.kinds == "raw") | np.isin(self.syms, ["4GLD.DE"])
+        if name == "breit":
+            return np.isin(self.kinds, ["etf", "more", "raw"]) | np.isin(self.syms, ["4GLD.DE"])
+        return np.isin(self.kinds, ["stock", "etf"])
 
 
 def _plausible(c):

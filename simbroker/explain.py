@@ -5,7 +5,7 @@ import numpy as np
 
 from .strategies import BLENDS, ema, highest, lowest, sma, std
 
-POOL = {"alle": "allen Aktien und Aktien-ETFs", "aktien": "allen Aktien", "etf": "allen Aktien-ETFs"}
+POOL = {"alle": "allen Aktien und großen Aktien-ETFs", "rohstoffe": "Gold, Silber, Öl und den anderen Rohstoffen", "breit": "allen ETFs, Anleihen und Rohstoffen", "aktien": "allen Aktien", "etf": "den großen Aktien-ETFs"}
 TAKT = {1: "jeden Handelstag", 5: "zu Beginn jeder Woche", 21: "zu Beginn jedes Monats"}
 places = lambda n: "in den stärksten Wert" if n == 1 else f"zu gleichen Teilen in die {n} stärksten"
 
@@ -29,7 +29,7 @@ def article(v, wert=""):
                "In klaren Trends, wenn einzelne Branchen über Monate laufen.", "Bei plötzlichen Kehrtwenden: Die Gewinner von gestern fallen dann oft am stärksten.")
     elif f == "dual":
         out = ("Der Bot stellt zwei Fragen. Welcher ETF läuft am besten? Und läuft er überhaupt besser als Geld auf dem Konto? Nur bei zweimal Ja geht er ins Risiko.",
-               [f"Er vergleicht {takt} die Aktien-ETFs nach ihrer Rendite der letzten {p['tage']} Handelstage.",
+               [f"Er vergleicht {takt} die großen Aktien-ETFs nach ihrer Rendite der letzten {p['tage']} Handelstage.",
                 f"Schlägt die Spitze den Geldmarkt, legt er das Geld {places(p['top'])}.",
                 "Sonst wechselt er in den stärksten sicheren Hafen: Gold, Anleihen oder Geldmarkt."],
                "Wenn auf lange Trends lange Abschwünge folgen, denn dann steht er im Abschwung an der Seite.", "Bei kurzen, heftigen Einbrüchen, die sich sofort erholen. Dann verkauft er unten und kauft oben zurück.")

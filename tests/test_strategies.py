@@ -68,6 +68,26 @@ def extended(m, j, px, daily):
     return Market(m.syms, m.kinds, np.append(m.ts, at(day, 9) if daily else ts + 3600), add(m.O, m.C[-1:]), add(m.H, c), add(m.L, c), add(m.C, c), *d)
 
 
+class PoolTest(unittest.TestCase):
+    def test_only_broad_bots_buy_the_additional_values(self):
+        m = world()
+        extra = np.isin(m.kinds, ["more", "raw"])
+        self.assertTrue(extra.any())
+        bought = set()
+        for v in defaults():
+            if v.lev > 1 or v.cat == "Meta" or v.family in ("hold", "season"):
+                continue
+            used, pool = compute(m, [v])[v.vid].W.max(0) > 0, v.p.get("pool")
+            if pool in ("breit", "rohstoffe"):
+                self.assertFalse(used[m.kinds == "stock"].any(), v.vid)
+                bought.add(pool)
+            else:
+                self.assertFalse(used[extra].any(), v.vid)
+            if pool == "rohstoffe":
+                self.assertFalse(used[np.isin(m.kinds, ["etf", "more"])].any(), v.vid)
+        self.assertEqual(bought, {"breit", "rohstoffe"})
+
+
 class ExitTest(unittest.TestCase):
     def test_named_price_is_where_the_bot_really_sells(self):
         m, seen = world(), set()
