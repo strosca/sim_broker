@@ -24,6 +24,10 @@ Auf dem iPhone die Adresse in Safari öffnen und über Teilen zum Home-Bildschir
 - **Hebel:** 2× und 3× auf Kredit mit 6 % Zins im Jahr. Fällt das Eigenkapital unter 10 % der Position, wird alles verkauft.
 - **Speicher:** Alle Kurse bleiben in der Datenbank. Nach einem Update oder Neustart laufen die Bots sofort damit weiter, geladen wird nur, was seit dem letzten Abruf fehlt.
 - **Risiko:** Klasse 1 bis 7 nach der Rechenweise der EU-Basisinformationsblätter, 1 bis 5 Sterne nach dem Prinzip von Morningstar, dazu die einzelnen Kennzahlen auf der Seite jedes Bots (`simbroker/risk.py`).
+- **Sweetspot:** Gewinn geteilt durch den größten Rückgang im selben Zeitraum. Gezeigt werden nur Bots, die den MSCI World schlagen.
+- **Kombinierte Bots:** „Kombi“ teilt das Geld fest auf mehrere Strategien auf, „Sweetspot Top n“ kopiert die Bots mit dem besten Verhältnis von Gewinn zu Rückgang.
+- **Erklärungen:** Jeder Bot hat einen Artikel mit seinen Regeln und zwei Beispielen aus seinen eigenen Trades (`simbroker/explain.py`).
+- **Logos und Nachrichten:** Der Server holt Logos beim Icon-Dienst von Google und speichert sie. Nachrichten kommen über Yahoo, nur von Redaktionen wie dpa-AFX, Reuters und Handelsblatt (`simbroker/about.py`).
 - **Live:** Die gestrichelte Linie im Verlauf trennt Rückrechnung und Live-Betrieb.
 
 ## Betrieb

@@ -12,7 +12,9 @@ from pathlib import Path
 import numpy as np
 
 from . import push
-from . import risk
+from . import explain, risk
+from .about import About
+from .company import ABOUT
 from .engine import Book, Exchange, plan, replay
 from .market import DELAY, HOUR, Feed, Market, Refused, at, bar_done, day_of, last_done, local, market_open
 from .store import Store, pack, unpack
@@ -21,7 +23,7 @@ from .universe import BENCHMARK, BUDGETS, UNIVERSE
 
 log = logging.getLogger("service")
 SETTINGS = {"months": 12, "fee": 1.0, "spread": 1.0, "rate": 6.0, "leverage": False,
-            "push_on": False, "push_url": "", "push_budget": 10000, "extra": [], "off": []}
+            "push_on": False, "push_url": "", "push_budget": 10000, "extra": [], "off": [], "favs": []}
 POLL = 900
 B = len(BUDGETS)
 BENCH = Variant("hold", {"wert": BENCHMARK}).vid
@@ -75,6 +77,7 @@ class Service:
         self.store = Store(str(d / DB))
         self.cfg = {**SETTINGS, **self.store.get("settings", {})}
         self.feed = Feed(self.store, self.client)
+        self.about = About(self.store)
 
     def move(self, target):
         """Datenbank umziehen: kopieren, prüfen, umschalten, erst dann das Original löschen."""
@@ -414,9 +417,17 @@ class Service:
             r = np.diff(seg, axis=1) / np.maximum(seg[:, :-1], 1)
             if metric == "adjusted":
                 return risk.adjusted(np.nan_to_num(r))
+            if metric == "sweet":  # Gewinn je Prozent größtem Rückgang
+                return (end / np.maximum(base, 1) - 1) / np.maximum(self.setback(seg), 0.01)
             sd = r.std(1)
             return np.divide(r.mean(1) * np.sqrt(252), sd, out=np.zeros(len(sd)), where=sd > 1e-9)
         return end / np.maximum(base, 1) - 1
+
+    @staticmethod
+    def setback(path):
+        """Größter Rückgang je Zeile, als positive Zahl."""
+        path = np.nan_to_num(path)
+        return (1 - path / np.maximum(np.maximum.accumulate(path, axis=1), 1)).max(1)
 
     def allowed(self, lev, cat=None):
         # Kaufen und Halten ist der Maßstab, kein Teilnehmer der Rangliste
@@ -430,18 +441,26 @@ class Service:
         rank[order] = np.arange(1, len(s) + 1)
         return rank
 
-    def ranking(self, budget, period="all", metric="ret", lev=True, cat=None, back=1):
+    def ranking(self, budget, period="all", metric="ret", lev=True, cat=None, back=1, max_risk=7, beat=False):
         b = BUDGETS.index(budget)
         now = self.current()
         mask = self.allowed(lev, cat)
         s = self.scores(b, period, metric, 0, now)
         r = s if metric == "ret" else self.scores(b, period, "ret", 0, now)
+        klass, stars, _ = self.risks(b)
+        if max_risk < 7:
+            mask = mask & (klass <= max_risk) & (klass > 0)
+        bench = next((k for k, x in enumerate(self.vs) if x.vid == BENCH), None)
+        if beat and bench is not None:
+            mask = mask & (r > r[bench])
         rank = self.places(s, mask)
         ps = self.scores(b, period, metric, back)
         prev = self.places(ps, mask) if ps is not None else None
         best, days10 = self.history(b, lev, cat)
-        klass, stars, _ = self.risks(b)
         D, _ = self.grid(b)
+        k = self._base(period, D.shape[1] - 1)
+        first = np.full((len(D), 1), float(BUDGETS[b])) if k < 0 else D[:, k:k + 1]
+        dd = self.setback(np.concatenate([first, D[:, k + 1:-1], now[:, b:b + 1]], 1))
         names, out = self.names(), []
         for i in np.argsort(rank):
             if not mask[i]:
@@ -452,7 +471,7 @@ class Service:
                         "rank": int(rank[i]), "prev": int(prev[i]) if prev is not None else None,
                         "ret": num(r[i]), "score": num(s[i]), "equity": num(now[i, b]), "best": int(min(best[i], rank[i] if period == "all" and metric == "ret" else best[i])),
                         "days10": int(days10[i]), "trades": int(self.book.count[i, b]), "paused": bool(self.book.paused[i, b]),
-                        "risk": int(klass[i]), "stars": int(stars[i]),
+                        "risk": int(klass[i]), "stars": int(stars[i]), "setback": num(dd[i]),
                         "spark": [round(float(x), 1) for x in line[:: max(1, len(line) // 30)]] + [round(float(line[-1]), 1)]})
         return out
 
@@ -536,7 +555,7 @@ class Service:
         rank = next(x for x in field if x["vid"] == vid)
         sells, look = bk.sells[i, b], self.insight(i, b)
         return {"vid": vid, "name": v.title(self.names()), "family": v.f["name"], "fkey": v.family, "cat": v.cat, "desc": v.f["desc"], "lev": v.lev,
-                "custom": v.custom, "tf": v.tf, "params": v.p, "labels": {k: x[0] for k, x in v.f["params"].items()},
+                "fav": vid in self.cfg["favs"], "custom": v.custom, "tf": v.tf, "params": v.p, "labels": {k: x[0] for k, x in v.f["params"].items()},
                 "budget": budget, "paused": bool(bk.paused[i, b]), "live_from": int(bk.start[i, b]), "rank": rank, "field": len(field),
                 "ts": t.tolist(), "eq": [round(float(x), 2) for x in np.append(E, now[i, b])],
                 "bench": [round(float(x), 2) for x in np.append(self.eq[bench, b], now[bench, b])] if bench is not None and v.vid != BENCH else None,
@@ -648,8 +667,6 @@ class Service:
         bots, held = rk, self.ranking(budget, cat="Vergleich")
         top10 = bots[:10]
         now = self.current()
-        lead = top10[0]
-        i = self.index(lead["vid"])
         # Konsens: worin steckt das Geld der zehn Besten?
         px, m, names = self.prices(), self.m, self.names()
         weight, who = np.zeros(len(m.syms)), np.zeros(len(m.syms), int)
@@ -667,15 +684,73 @@ class Service:
         ids = [x["vid"] for x in top10]
         recent = self.store.q(f"SELECT vid,ts,sym,side,qty*px,pnl FROM trades WHERE b=? AND vid IN ({','.join('?' * len(ids))}) ORDER BY ts DESC, id DESC LIMIT 12", (b, *ids))
         titles = {x["vid"]: (x["name"], x["rank"]) for x in top10}
-        E = self.eq[i, b][self.day_idx]
-        return {"leader": {**lead, **self.insight(i, b), "desc": self.vs[i].f["desc"], "tf": self.vs[i].tf,
-                           "curve": [round(float(x), 2) for x in np.append(E[:-1], now[i, b])], "curve_ts": self.ts[self.day_idx].tolist(),
-                           "bench_curve": [round(float(x), 2) for x in np.append(self.eq[self.index(BENCH), b][self.day_idx][:-1], now[self.index(BENCH), b])] if bench else None,
-                           "live_from": int(self.book.start[i, b])},
+        line = lambda i: [round(float(x), 2) for x in np.append(self.eq[i, b][self.day_idx][:-1], now[i, b])]
+
+        def tile(row, fav):
+            i = self.index(row["vid"])
+            return {**row, **self.insight(i, b), "fav": fav, "desc": self.vs[i].f["desc"], "tf": self.vs[i].tf, "curve": line(i), "live_from": int(self.book.start[i, b])}
+        places = {x["vid"]: x for x in (rk if lev or not self.cfg["favs"] else self.ranking(budget)) + held}
+        shown = {x["vid"]: x for x in rk}
+        favs = [tile(shown.get(v) or {**places[v], "rank": None, "prev": None}, True) for v in self.cfg["favs"] if v in places]
+        best = [tile(top10[0], False)] if top10[0]["vid"] not in self.cfg["favs"] else []
+        return {"tiles": favs + best, "curve_ts": self.ts[self.day_idx].tolist(), "bench_curve": line(self.index(BENCH)) if bench else None,
                 "best_lev": next((x for x in bots if x["lev"] > 1), None), "top": top10, "consensus": cons, "bench": bench, "follow": foll,
                 "risers": [x for x in movers[:5] if x["rank"] < x["prev"]],
                 "recent": [dict(vid=v, bot=titles[v][0], rank=titles[v][1], ts=t, sym=s, name=names.get(s, s), side=sd, value=num(a), pnl=num(p)) for v, t, s, sd, a, p in recent],
                 "beat": sum(x["ret"] > bench["ret"] for x in bots) if bench else None, "count": len(bots), "total": len(self.vs) * B}
+
+    def favorite(self, vid, on):
+        """Favoriten liegen auf dem Server, damit sie auf jedem Gerät gleich sind."""
+        self.index(vid)
+        rest = [v for v in self.cfg["favs"] if v != vid]
+        if on and len(rest) >= 12:
+            raise ValueError("Mehr als 12 Favoriten passen nicht auf die Übersicht")
+        self.cfg = {**self.cfg, "favs": rest + [vid] if on else rest}
+        self.store.set("settings", self.cfg)
+
+    def article(self, vid, budget):
+        """Erklärung der Strategie samt dem besten und dem schlechtesten echten Trade dieses Bots."""
+        i, b, m, names = self.index(vid), BUDGETS.index(budget), self.m, self.names()
+        v = self.vs[i]
+        wert = "einen Korb aus 20 großen Aktien" if v.p.get("wert") == "KORB" else names.get(v.p.get("wert"), "")
+        out = explain.article(v, wert)
+        rows = self.store.q("SELECT ts,sym,side,qty,px,pnl FROM trades WHERE vid=? AND b=? ORDER BY ts, id", (vid, b))
+        done = sorted((t for t in explain.trips(rows) if t["sym"] in m.col), key=lambda t: t["ret"])
+        pick = ([("Ein guter Trade", done[-1])] if done and done[-1]["ret"] > 0 else []) + ([("Ein schlechter Trade", done[0])] if done and done[0]["ret"] < 0 else [])
+        hourly = v.tf == "h"
+        clock = m.ts if hourly else np.array([at(int(d), 17, 35) for d in m.days])
+        price = m.C if hourly else m.dC
+        out["examples"] = []
+        for title, t in pick:
+            j = m.col[t["sym"]]
+            a, z = (int(np.searchsorted(clock, x)) for x in (t["start"], t["end"]))
+            pad = max(30, (z - a) // 3)
+            lo, hi = max(0, a - pad), min(len(clock), z + max(10, pad // 3) + 1)
+            sel = np.arange(lo, hi)
+            show = lambda x: [num(y) if np.isfinite(y) else None for y in x[sel]]
+            out["examples"].append({"title": title, "sym": t["sym"], "name": names.get(t["sym"], t["sym"]), "ts": clock[sel].tolist(), "px": show(price[:, j]),
+                                    "lines": [{"name": n, "vals": show(x)} for n, x in explain.lines(v, m, j)],
+                                    "start": a - lo, "end": min(z, hi - 1) - lo, "buy": num(t["buy"]), "sell": num(t["sell"]), "from": t["start"], "to": t["end"], "ret": num(t["ret"]), "pnl": num(t["pnl"])})
+        n = len(done)
+        out["done"], out["won"] = n, sum(t["pnl"] > 0 for t in done)
+        return out
+
+    def company(self, sym, budget, lev=True):
+        """Alles zu einem Wert: Beschreibung, Kursverlauf und welche Bots ihn gerade halten."""
+        m, b = self.m, BUDGETS.index(budget)
+        j, px = m.col[sym], self.prices()
+        c, prev = m.dC[:, j], self.prev_close()[j]
+        ok = np.isfinite(c)
+        back = lambda n: num(px[j] / c[-1 - n] - 1) if len(c) > n and np.isfinite(c[-1 - n]) else None
+        r = np.diff(np.log(c[ok][-253:]))
+        now = self.current()
+        rows = [{**{k: x[k] for k in ("vid", "name", "lev", "rank", "ret")}, "weight": num(self.book.qty[i, b, j] * px[j] / max(now[i, b], 1))}
+                for x in self.ranking(budget, lev=lev) for i in [self.index(x["vid"])] if self.book.qty[i, b, j] > 0]
+        kinds = {"stock": "Aktie", "etf": "Aktien-ETF", "safe": "Sicherer Hafen"}
+        return {"sym": sym, "name": self.names().get(sym, sym), "kind": kinds[str(m.kinds[j])], "text": ABOUT.get(sym, ("", ""))[1], "site": ABOUT.get(sym, ("", ""))[0] if m.kinds[j] == "stock" else "",
+                "px": num(px[j]), "day": num(px[j] / prev - 1), "month": back(21), "year": back(252), "vol": num(r.std() * np.sqrt(252)) if len(r) > 20 else None,
+                "high": num(np.nanmax(c[-252:])), "low": num(np.nanmin(c[-252:])),
+                "ts": [at(int(d), 17, 35) for d in m.days[ok]], "vals": [num(x) for x in np.append(c[ok][:-1], px[j])], "holders": rows}
 
     def matrix(self, lev=True, period="all", metric="ret"):
         """Beste Strategien je Startbudget im direkten Vergleich."""

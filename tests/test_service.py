@@ -12,6 +12,8 @@ import numpy as np
 from fake import FakeYahoo
 
 from simbroker import risk
+from simbroker.about import About, picture, relevant
+from simbroker.company import ABOUT
 from simbroker.engine import Book, Exchange
 from simbroker.market import Market, Refused, Unusable, Yahoo, at, day_of, parse_chart
 from simbroker.service import Service
@@ -85,6 +87,24 @@ class RiskTest(unittest.TestCase):
         f = risk.figures(np.array([0.1, -0.5, 0.2, 0.1]), np.array([1, 1, 1, 2]))
         self.assertAlmostEqual(f["drawdown"], -0.5)
         self.assertEqual((f["water"], f["months"]), (3, 0.5))
+
+
+class AboutTest(unittest.TestCase):
+    def test_every_value_is_described(self):
+        self.assertEqual({x[0] for g in GROUPS.values() for x in g}, set(ABOUT))
+
+    def test_news_are_filtered(self):
+        def item(title, source="dpa-AFX", age=1, link="https://example.org/a"):
+            return {"title": title, "publisher": source, "providerPublishTime": NOW - age * 86400, "link": link}
+        good = item("Siemens hebt die Prognose")
+        items = [good, item("Siemens jetzt kaufen", "Werbung"), item("Dax schließt fester"), item("Siemens baut um", age=90),
+                 item("Siemens lädt ein", link="javascript:alert(1)"), item("WDH/Siemens hebt die Prognose", age=2)]
+        self.assertEqual([x["title"] for x in relevant(items, "Siemens", NOW)], [good["title"]])
+        self.assertEqual(relevant([item("Deutsche Telekom wächst")], "Deutsche Bank", NOW), [])
+
+    def test_only_pictures_count_as_logo(self):
+        self.assertEqual(picture(b"\x89PNG\r\n"), "image/png")
+        self.assertIsNone(picture(b"<html>"))
 
 
 class ExchangeTest(unittest.TestCase):
@@ -337,6 +357,43 @@ class ServiceTest(Base):
         self.assertTrue(s.storage()["default"])
         self.assertEqual(s.store.get("probe"), 1)
 
+    def test_5b_favourites_come_first(self):
+        s = self.s
+        rows = s.ranking(3000)
+        best, last = rows[0]["vid"], rows[-1]["vid"]
+        self.assertEqual([t["vid"] for t in s.overview(3000)["tiles"]], [best])
+        s.favorite(last, True)
+        tiles = s.overview(3000)["tiles"]
+        self.assertEqual([t["vid"] for t in tiles], [last, best])
+        self.assertEqual([t["fav"] for t in tiles], [True, False])
+        s.favorite(best, True)
+        self.assertEqual([t["vid"] for t in s.overview(3000)["tiles"]], [last, best])
+        s.favorite(last, False)
+        s.favorite(best, False)
+        self.assertEqual(s.cfg["favs"], [])
+        with self.assertRaises(KeyError):
+            s.favorite("gibtsnicht", True)
+
+    def test_5c_sweetspot(self):
+        s = self.s
+        rows = s.ranking(3000, metric="sweet")
+        for r in rows:
+            self.assertAlmostEqual(r["score"], r["ret"] / max(r["setback"], 0.01), delta=0.02 * abs(r["score"]) + 0.01)
+        self.assertEqual([r["score"] for r in rows], sorted((r["score"] for r in rows), reverse=True))
+        ref = next(r for r in s.ranking(3000, cat="Vergleich") if r["vid"] == "hold-EUNL.DE")
+        for r in s.ranking(3000, metric="sweet", max_risk=5, beat=True):
+            self.assertLessEqual(r["risk"], 5)
+            self.assertGreater(r["ret"], ref["ret"])
+
+    def test_5d_articles_and_companies(self):
+        s = self.s
+        for v in s.variants():
+            a = s.article(v.vid, 3000)
+            self.assertTrue(a["idea"] and a["steps"] and a["good"] and a["bad"], v.vid)
+            self.assertNotIn("None", json.dumps(a["steps"]), v.vid)
+            json.dumps(a, allow_nan=False)
+        json.dumps(s.company("SAP.DE", 3000, False), allow_nan=False)
+
     def test_7_web(self):
         srv = serve(self.s, "127.0.0.1", 0)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -350,7 +407,7 @@ class ServiceTest(Base):
             except urllib.error.HTTPError as e:
                 return e.code, e.read()
         js = {"Content-Type": "application/json"}
-        for p in ("/", "/api/status", "/api/settings", "/api/overview?budget=2000", "/api/ranking", "/api/matrix", "/api/markets"):
+        for p in ("/", "/api/status", "/api/settings", "/api/overview?budget=2000", "/api/ranking", "/api/matrix", "/api/markets", "/api/ranking?metric=sweet&beat=1&risk=4", "/api/company?sym=SAP.DE"):
             self.assertEqual(call(p)[0], 200, p)
         self.assertEqual(call("/../store.py")[0], 404)
         self.assertEqual(call("/api/ranking?budget=7")[0], 400)
