@@ -5,7 +5,7 @@ import numpy as np
 
 from .strategies import BLENDS, ema, highest, lowest, sma, std
 
-POOL = {"alle": "allen Aktien und Aktien-ETFs", "aktien": "allen Aktien", "etf": "allen Aktien-ETFs"}
+POOL = {"alle": "allen Aktien und großen Aktien-ETFs", "rohstoffe": "Gold, Silber, Öl und den anderen Rohstoffen", "breit": "allen ETFs, Anleihen und Rohstoffen", "aktien": "allen Aktien", "etf": "den großen Aktien-ETFs"}
 TAKT = {1: "jeden Handelstag", 5: "zu Beginn jeder Woche", 21: "zu Beginn jedes Monats"}
 places = lambda n: "in den stärksten Wert" if n == 1 else f"zu gleichen Teilen in die {n} stärksten"
 
@@ -29,7 +29,7 @@ def article(v, wert=""):
                "In klaren Trends, wenn einzelne Branchen über Monate laufen.", "Bei plötzlichen Kehrtwenden: Die Gewinner von gestern fallen dann oft am stärksten.")
     elif f == "dual":
         out = ("Der Bot stellt zwei Fragen. Welcher ETF läuft am besten? Und läuft er überhaupt besser als Geld auf dem Konto? Nur bei zweimal Ja geht er ins Risiko.",
-               [f"Er vergleicht {takt} die Aktien-ETFs nach ihrer Rendite der letzten {p['tage']} Handelstage.",
+               [f"Er vergleicht {takt} die großen Aktien-ETFs nach ihrer Rendite der letzten {p['tage']} Handelstage.",
                 f"Schlägt die Spitze den Geldmarkt, legt er das Geld {places(p['top'])}.",
                 "Sonst wechselt er in den stärksten sicheren Hafen: Gold, Anleihen oder Geldmarkt."],
                "Wenn auf lange Trends lange Abschwünge folgen, denn dann steht er im Abschwung an der Seite.", "Bei kurzen, heftigen Einbrüchen, die sich sofort erholen. Dann verkauft er unten und kauft oben zurück.")
@@ -84,6 +84,54 @@ def article(v, wert=""):
         out = (f"Rund um den Monatswechsel fließt viel frisches Geld an die Börse, etwa aus Gehältern und Sparplänen. Dieser Bot hält {wert} nur in diesen Tagen.",
                [f"Er kauft ab dem {p['ab']}. eines Monats.", f"Er hält bis zum {p['bis']}. des Folgemonats und verkauft danach.", "Den Rest des Monats liegt das Geld bereit."],
                "Wenn der Effekt auftritt. Außerdem ist er selten investiert und schwankt darum wenig.", "Wenn die großen Anstiege mitten im Monat passieren.")
+    elif f == "zahlen":
+        w = [("günstig", p["w_guenstig"], "Günstig: Buchwert und Gewinn im Verhältnis zum heutigen Kurs."), ("profitabel", p["w_gut"], "Profitabel: Bruttogewinn je Bilanzsumme und Gewinn je Eigenkapital."),
+             ("stabil", p["w_stabil"], "Stabil: wenig Schulden im Verhältnis zur Bilanzsumme."), ("Momentum", p["w_momentum"], "Momentum: der Anstieg der letzten zwölf Monate ohne den letzten.")]
+        out = ("Dieser Bot liest Jahresberichte statt nur Kurse. Er vergleicht, was eine Firma verdient und besitzt, mit dem, was sie an der Börse kostet. Dafür braucht er keine KI, nur Teilen und Sortieren.",
+               ["Er vergibt für jede Aktie 0 bis 100 Punkte nach ihrem Rang: " + ", ".join(f"{n} ({x}-fach)" for n, x, _ in w if x) + ".", *(t for _, x, t in w if x),
+                "Banken und Versicherer vergleicht er nur untereinander, weil ihre Bilanzen anders aussehen.",
+                "Einen Jahresbericht darf er erst 120 Tage nach dem Stichtag kennen. So rechnet er auch rückwirkend nur mit Zahlen, die damals schon veröffentlicht waren.",
+                f"Zu Beginn jedes Quartals legt er das Geld {places(p['top']).replace('stärksten', 'besten')}."],
+               "Wenn Anleger wieder auf Gewinne und Preise achten statt auf Geschichten.", "Wenn billige Firmen zu Recht billig sind, oder wenn sehr teure Wachstumswerte den Markt anführen.")
+    elif f == "residual":
+        out = ("Manche Aktien steigen nur, weil alles steigt. Dieser Bot rechnet den Gesamtmarkt heraus und kauft, was aus eigener Kraft vorn liegt.",
+               [f"Er misst über {p['fenster']} Handelstage, wie stark jede Aktie am Durchschnitt aller Aktien hängt.", "Was im letzten Jahr darüber hinaus dazukam, teilt er durch die Schwankung. Den letzten Monat lässt er weg.",
+                f"Zu Beginn jedes Monats legt er das Geld {places(p['top'])}."],
+               "Wenn einzelne Firmen eigene gute Nachrichten haben.", "Wenn der ganze Markt stark steigt. Dann fehlt ihm der Rückenwind der anderen.")
+    elif f == "frog":
+        out = ("Einen Sprung nach oben bemerkt jeder sofort. Viele kleine Schritte fallen kaum auf, darum reagieren Anleger zu spät und der Anstieg geht weiter.",
+               [f"Er sucht die {p['auswahl']} Aktien, die im letzten Jahr am stärksten gestiegen sind. Den letzten Monat lässt er weg.", "Er zählt, an wie vielen Tagen jede davon im Plus war.",
+                f"Zu Beginn jedes Monats kauft er die {p['top']} mit den meisten Gewinntagen."],
+               "In ruhigen Aufwärtstrends.", "Wenn der Markt plötzlich dreht und gerade die Dauerläufer verkauft werden.")
+    elif f == "steady":
+        out = ("Momentum bringt viel, stürzt aber manchmal heftig ab. Kurz vorher schwanken die Kurse meist schon stark. Dann nimmt dieser Bot Geld heraus.",
+               [f"Zu Beginn jedes Monats wählt er die {p['top']} Aktien, die im letzten Jahr am stärksten gestiegen sind. Den letzten Monat lässt er weg.", "Er misst, wie stark seine Auswahl im letzten halben Jahr geschwankt hat.",
+                f"Lag das über {p['ziel']} % im Jahr, legt er entsprechend weniger an. Bei doppelter Schwankung nur die Hälfte."],
+               "Vor und in turbulenten Zeiten.", "In wilden Rallys, denn da ist er nur zum Teil dabei.")
+    elif f == "nomax":
+        out = ("Aktien mit riesigen Tagessprüngen wirken wie Lottoscheine. Viele zahlen zu viel dafür. Dieser Bot kauft das Gegenteil.",
+               ["Er sucht für jede Aktie den größten Tagesgewinn des letzten Monats.", f"Zu Beginn jedes Monats kauft er die {p['top']} mit den kleinsten Sprüngen."],
+               "Wenn die Luft aus heiß gelaufenen Aktien entweicht.", "In Rallys, die gerade von den Springern angeführt werden. Außerdem wechselt er oft, das kostet Gebühren.")
+    elif f == "lowbeta":
+        out = ("Das Beta sagt, wie stark eine Aktie mitgeht, wenn sich der Markt bewegt. Bei 0,5 macht sie nur die halbe Bewegung mit. Solche Aktien sind oft unterschätzt.",
+               [f"Er misst das Beta jeder Aktie über {p['tage']} Handelstage gegen den Durchschnitt aller Aktien.", f"Zu Beginn jedes Monats kauft er die {p['top']} mit dem niedrigsten."],
+               "In fallenden und in nervösen Märkten.", "Wenn alles steigt, denn er macht den Anstieg nur teilweise mit.")
+    elif f == "reversal":
+        out = ("Nach einem schlechten Monat folgt bei vielen Aktien eine Gegenbewegung. Dieser Bot kauft die Verlierer und hofft auf die Erholung.",
+               [f"Zu Beginn jedes Monats kauft er die {p['top']} Aktien, die in den letzten 21 Handelstagen am meisten verloren haben.", "Einen Monat später tauscht er sie gegen die nächsten Verlierer."],
+               "Wenn der Markt übertreibt und schnell wieder dreht.", "Wenn die Verlierer weiter verlieren. Weil er ständig wechselt, zahlt er auch viele Gebühren.")
+    elif f == "tsmom":
+        out = ("Dieser Bot fragt nicht, wer am besten läuft, sondern bei jedem Markt einzeln: Steht er höher als vor einem Jahr? Nur dann ist er dabei.",
+               [f"Er prüft bei {POOL['breit']} die Rendite der letzten {p['tage']} Handelstage.", f"Zu Beginn jedes Monats kauft er die {p['top']} mit dem ruhigsten Anstieg. Ruhige Märkte bekommen mehr Geld.", "Steigen weniger als so viele, bleibt der Rest Bargeld."],
+               "Bei langen Trends in verschiedenen Märkten, auch wenn Aktien gerade fallen.", "Bei schnellen Kehrtwenden, denn er schaut nur einmal im Monat.")
+    elif f == "faber":
+        out = (f"Große Abstürze passieren meist, wenn der Kurs schon unter seinem langen Durchschnitt liegt. Dann hält dieser Bot {wert} nicht mehr.",
+               [f"Zu Beginn jedes Monats vergleicht er den Kurs mit dem Durchschnitt der letzten {p['tage']} Handelstage, das sind rund {round(p['tage'] / 21)} Monate.", f"Liegt der Kurs darüber, hält er {wert}.", "Liegt er darunter, legt er alles in einen Geldmarkt-ETF."],
+               "In langen Abschwüngen wie 2000 bis 2003 oder 2008.", "Bei kurzen Einbrüchen. Dann verkauft er unten und kauft teurer zurück.")
+    elif f == "volmarkt":
+        out = (f"Unruhige Wochen kommen selten allein. Dieser Bot hält {wert}, nimmt aber Geld heraus, sobald die Kurse stark schwanken.",
+               ["Zu Beginn jedes Monats misst er die Schwankung der letzten 21 Handelstage.", f"Bis {p['ziel']} % im Jahr ist er voll investiert. Bei doppelter Schwankung bleibt nur ein Viertel im Markt.", "Der Rest liegt in einem Geldmarkt-ETF."],
+               "In langen, unruhigen Abschwüngen.", "Wenn sich der Markt mitten in der Unruhe schnell erholt.")
     elif f == "hema":
         out = ("Wie die Trendfolge, aber mit Stundenkursen. Der Bot reagiert dadurch viel schneller.",
                [f"Er vergleicht bei {pool} den Durchschnitt der letzten {p['kurz']} Stunden mit dem der letzten {p['lang']}.",
@@ -127,6 +175,8 @@ def lines(v, m, j):
             out = [("Durchschnitt", mid), ("Unteres Band", mid - p["breite"] * std(one, tf, p["tage"]))]
         elif v.family == "macd":
             out = [(f"Schnitt {p['kurz']} Tage", ema(one, tf, p["kurz"])), (f"Schnitt {p['lang']} Tage", ema(one, tf, p["lang"]))]
+        elif v.family == "faber":
+            out = [(f"Schnitt {p['tage']} Tage", sma(one, tf, p["tage"]))]
         elif v.family == "high52":
             out = [("Jahreshoch", highest(one, tf, 251))]
         elif v.family in ("rsi", "hrsi"):

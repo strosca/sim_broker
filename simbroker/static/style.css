@@ -252,6 +252,9 @@ details.card{border:0}
 .pick>summary .grow{flex:1;min-width:0}
 .idea h3{margin:18px 0 6px}
 .idea p{margin:0 0 8px;line-height:1.45}
+.papers{display:flex;flex-wrap:wrap;gap:6px 14px}
+.paper{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.dot.up{background:var(--up)}.dot.mid{background:var(--warm)}.dot.down{background:var(--down)}
 .pc{list-style:none;margin:0;padding:0;display:grid;gap:7px;line-height:1.4}
 .pc li{padding-left:22px;position:relative}
 .pc li::before{position:absolute;left:3px;font-weight:700}
@@ -296,6 +299,7 @@ details.card{border:0}
   [data-design=neu] a.card.line{padding:14px 16px}
   [data-design=neu] .lead-top{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
   [data-design=neu] .budget{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink2)}
+  [data-design=neu] .lead-top>.chips+.budget span{display:none}
   [data-design=neu] .budget select{background:var(--raise);border:0;border-radius:99px;color:var(--ink);font-weight:600;padding:6px 10px;min-height:36px}
   [data-design=neu] .chip{background:var(--raise);border-radius:99px;padding:7px 12px;font-size:13.5px;font-weight:600;white-space:nowrap}
   [data-design=neu] .lead .who{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:600;min-width:0}

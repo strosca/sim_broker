@@ -12,14 +12,14 @@ from pathlib import Path
 import numpy as np
 
 from . import push
-from . import explain, ideas, risk
+from . import explain, ideas, labs, risk
 from .about import About
 from .company import ABOUT
 from .fine import SPAN, Grid
 from .engine import Book, Exchange, plan, replay
-from .market import DELAY, HOUR, Feed, Market, Refused, at, bar_done, day_of, last_done, local, market_open
+from .market import REPORT_LAG, DELAY, HOUR, Feed, Market, Refused, at, bar_done, day_of, last_done, local, market_open
 from .store import Store, pack, unpack
-from .strategies import Signal, Variant, compute, defaults
+from .strategies import Signal, Variant, compute, defaults, figures, marks
 from .universe import BENCHMARK, BUDGETS, UNIVERSE
 
 log = logging.getLogger("service")
@@ -232,8 +232,10 @@ class Service:
         if loud:
             self.say("data", "Lädt echte Kurse", 0)
         self.feed.refresh(list(info), daily=daily, progress=lambda i, n, s: loud and self.say(
-            "data", f"Lädt echte Kurse: {info[s][0]}", i / n * 60), since=self.since(now))
+            "data", f"Lädt echte Kurse: {info[s][0]}", i / n * 50), since=self.since(now))
         self.widen(list(info), now)
+        reports = self.feed.refresh_reports([x for x in info if info[x][1] == "stock"], now, lambda i, n, s: loud and self.say(
+            "data", f"Lädt Jahresberichte: {info[s][0]}", 50 + i / n * 10))
         loud = loud or self.m is None
         newest = self.store.q("SELECT MAX(ts) FROM bars_h")[0][0]
         if newest is None:
@@ -244,7 +246,7 @@ class Service:
         if cursor is None and self.feed.errors:  # vor der Rückrechnung Ausfälle noch einmal versuchen
             self.feed.refresh([s for s in info if s in self.feed.errors], daily=True)
         open_split = self.store.q("SELECT 1 FROM splits WHERE applied=0")
-        fresh = cursor is None or open_split or self.m is None or any(
+        fresh = cursor is None or open_split or reports or self.m is None or any(
             t > cursor["ts"] and bar_done(t, now) for t, in self.store.q("SELECT DISTINCT ts FROM bars_h WHERE ts>?", (cursor["ts"],)))
         if fresh:
             self.step(now, loud)
@@ -280,7 +282,8 @@ class Service:
         m = Market.load(self.store, info, now)
         if m is None:
             return
-        vs = self.variants()
+        # Bots nach Firmenzahlen erst nachrechnen, wenn die Zahlen da sind, sonst stünde in ihrer Historie nur Bargeld
+        vs = [v for v in self.variants() if m.reports or not v.f.get("reports")]
         sig = compute(m, vs, lambda i, n: loud and self.say("signals", "Berechnet Signale", 60 + i / n * 15))
         spread = [info[s][2] * self.cfg["spread"] for s in m.syms]
         cur = self.store.get("cursor")
@@ -326,6 +329,8 @@ class Service:
             if not cur:
                 self.store.set("live_since", int(m.ts[-1]))
         # Gewichte und Zwischenergebnisse sind groß und werden nur zum Rechnen gebraucht
+        with np.errstate(all="ignore"):
+            m.firms = {k: x[-1] for part in (figures(m, "d"), marks(m, "d")) for k, x in part.items()} if m.reports else {}
         m.cache = {}
         sig = {k: Signal(None, None, s.power, s.note) for k, s in sig.items()}
         before = self.leader_id() if cur and self.eq is not None else None
@@ -908,6 +913,8 @@ class Service:
         v = self.vs[i]
         wert = "einen Korb aus 20 großen Aktien" if v.p.get("wert") == "KORB" else names.get(v.p.get("wert"), "")
         out = explain.article(v, wert)
+        lab = labs.method(v)
+        out["lab"] = {"level": lab[1], "finding": lab[3], "papers": labs.papers(lab[2])} if lab else None
         rows = self.store.q("SELECT ts,sym,side,qty,px,pnl FROM trades WHERE vid=? AND b=? ORDER BY ts, id", (vid, b))
         done = sorted((t for t in explain.trips(rows) if t["sym"] in m.col), key=lambda t: t["ret"])
         pick = ([("Ein guter Trade", done[-1])] if done and done[-1]["ret"] > 0 else []) + ([("Ein schlechter Trade", done[0])] if done and done[0]["ret"] < 0 else [])
@@ -929,6 +936,32 @@ class Service:
         out["done"], out["won"] = n, sum(t["pnl"] > 0 for t in done)
         return out
 
+    def firm(self, j):
+        """Bewertung einer Aktie nach dem letzten Jahresbericht, den die Bots kennen dürfen."""
+        f, day = self.m.firms, day_of(time.time())
+        rows = [r[0] for r in self.m.reports.get(j, []) if r[0] + REPORT_LAG <= day]
+        if not f or not rows:
+            return None
+        g = lambda k: num(f[k][j]) if np.isfinite(f[k][j]) else None
+        turn = lambda x: num(1 / x) if x and x > 0 else None
+        parts = [g(k) for k in ("guenstig", "gut", "stabil")]
+        return {"day": at(int(rows[-1]), 12), "kgv": turn(g("gewinn")), "loss": (g("roe") or 0) < 0, "kbv": turn(g("buch")), "roe": g("roe"), "gpa": g("gpa"), "debt": g("schulden"),
+                "marks": parts, "points": num(sum(parts) / 3) if None not in parts else None}
+
+    def labs(self, budget, lev=True):
+        """Methoden aus der Forschung mit ihren Bots, dazu die Aktien mit den besten Firmenzahlen."""
+        m, names, b = self.m, self.names(), BUDGETS.index(budget)
+        now = self.current()[:, b]
+        ret = now / budget - 1
+        bench = next((float(ret[i]) for i, v in enumerate(self.vs) if v.vid == BENCH), None)
+        out = []
+        for title, level, src, finding, how, mine in labs.METHODS:
+            bots = sorted(({"vid": v.vid, "name": v.title(names), "ret": num(ret[i]), "lev": 1} for i, v in enumerate(self.vs) if v.lev == 1 and mine(v)), key=lambda x: -x["ret"])
+            out.append({"title": title, "level": level, "papers": labs.papers(src), "finding": finding, "how": how, "bots": bots,
+                        "mean": num(np.mean([x["ret"] for x in bots])) if bots else None})
+        firms = sorted(({"sym": s, "name": names.get(s, s), **f} for j, s in enumerate(m.syms) if m.kinds[j] == "stock" for f in [self.firm(j)] if f and f["points"] is not None), key=lambda x: -x["points"])
+        return {"methods": out, "bench": num(bench) if bench is not None else None, "start": int(self.ts[0]), "firms": firms[:10], "rated": len(firms), "decay": labs.papers(["decay"])[0]}
+
     def company(self, sym, budget, lev=True):
         """Alles zu einem Wert: Beschreibung, Kursverlauf und welche Bots ihn gerade halten."""
         m, b = self.m, BUDGETS.index(budget)
@@ -940,10 +973,10 @@ class Service:
         now = self.current()
         rows = [{**{k: x[k] for k in ("vid", "name", "lev", "rank", "ret")}, "weight": num(self.book.qty[i, b, j] * px[j] / max(now[i, b], 1))}
                 for x in self.ranking(budget, lev=lev) for i in [self.index(x["vid"])] if self.book.qty[i, b, j] > 0]
-        kinds = {"stock": "Aktie", "etf": "Aktien-ETF", "safe": "Sicherer Hafen"}
+        kinds = {"stock": "Aktie", "etf": "Aktien-ETF", "safe": "Sicherer Hafen", "raw": "Rohstoff", "more": "ETF"}
         return {"sym": sym, "name": self.names().get(sym, sym), "kind": kinds[str(m.kinds[j])], "text": ABOUT.get(sym, ("", ""))[1], "site": ABOUT.get(sym, ("", ""))[0] if m.kinds[j] == "stock" else "",
                 "px": num(px[j]), "day": num(px[j] / prev - 1), "day_ts": at(int(self.traded()[j]), 12), "today": day_of(time.time()) == int(self.traded()[j]), "month": back(21), "year": back(252), "vol": num(r.std() * np.sqrt(252)) if len(r) > 20 else None,
-                "high": num(np.nanmax(c[-252:])), "low": num(np.nanmin(c[-252:])), "holders": rows,
+                "high": num(np.nanmax(c[-252:])), "low": num(np.nanmin(c[-252:])), "holders": rows, "firm": self.firm(j),
                 "idea": next((x for x in self.ideas(budget, lev)["ideas"] if x["sym"] == sym), None)}
 
     def matrix(self, lev=True, period="all", metric="ret"):
@@ -961,7 +994,7 @@ class Service:
         m, px, names = self.m, self.prices(), self.names()
         prev = self.prev_close()
         holders = (self.book.qty > 0).any(1).sum(0)
-        kinds = {"stock": "Aktie", "etf": "ETF", "safe": "Sicherer Hafen"}
+        kinds = {"stock": "Aktie", "etf": "ETF", "safe": "Sicherer Hafen", "raw": "Rohstoff", "more": "ETF"}
         back = lambda n: m.dC[-1 - n] if len(m.dC) > n else m.dC[0]
         return [{"sym": s, "name": names.get(s, s), "kind": kinds[str(m.kinds[j])], "px": num(px[j]), "day": num(px[j] / prev[j] - 1),
                  "month": num(px[j] / back(21)[j] - 1), "year": num(px[j] / back(252)[j] - 1), "holders": int(holders[j]), "bots": len(self.vs),
@@ -1079,7 +1112,7 @@ class Service:
                         raise ValueError("Ungültiges Kürzel")
                     if sym in {s for s, *_ in UNIVERSE}:
                         raise ValueError(f"{sym} ist schon in der Liste")
-                    ex.append({"sym": sym, "name": str(e.get("name") or sym)[:40], "kind": e["kind"] if e.get("kind") in ("stock", "etf", "safe") else "stock"})
+                    ex.append({"sym": sym, "name": str(e.get("name") or sym)[:40], "kind": e["kind"] if e.get("kind") in ("stock", "etf", "safe", "raw", "more") else "stock"})
                 c[k] = ex
         if c["push_on"] and not c["push_url"]:
             raise ValueError("Für Mitteilungen fehlt noch die ntfy-Adresse")

@@ -20,7 +20,7 @@ SOURCES = {"dpa-AFX", "Reuters", "Euronews", "Handelsblatt", "WirtschaftsWoche",
 # Hier liefert die eigentliche Seite kein oder nur ein winziges Bild
 ICONS = {"abc.xyz": "google.com", "amd.com": "ir.amd.com", "conocophillips.com": "www.conocophillips.com", "costco.com": "costco.co.uk",
          "deere.com": "shop.deere.com", "dhl.com": "dhl.de", "exxonmobil.com": "exxon.com", "intesasanpaolo.com": "group.intesasanpaolo.com",
-         "mtu.de": "aeroreport.de", "paloaltonetworks.com": "www.paloaltonetworks.com", "totalenergies.com": "totalenergies.fr", "unitedhealthgroup.com": "uhc.com", "vaneck.com": "vaneck.eu"}
+         "mtu.de": "aeroreport.de", "paloaltonetworks.com": "www.paloaltonetworks.com", "statestreet.com": "careers.statestreet.com", "totalenergies.com": "totalenergies.fr", "unitedhealthgroup.com": "uhc.com", "vaneck.com": "vaneck.eu"}
 KINDS = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF8": "image/gif", b"\x00\x00\x01\x00": "image/x-icon", b"RIFF": "image/webp"}
 
 

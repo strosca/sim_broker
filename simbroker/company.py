@@ -120,7 +120,7 @@ LLY.DE|lilly.com|US-Pharmakonzern, führend mit Abnehm- und Diabetesmitteln wie 
 CMC.DE|jpmorganchase.com|Größte Bank der USA mit Filialgeschäft, Investmentbank und Vermögensverwaltung.
 3V64.DE|visa.com|Größtes Kartennetz der Welt. Verdient an jeder Zahlung mit, vergibt aber selbst keine Kredite.
 M4I.DE|mastercard.com|Zweitgrößtes Kartennetz der Welt mit demselben Geschäftsmodell wie Visa.
-XONA.DE|exxonmobil.com|Größter Öl- und Gaskonzern der USA.
+7DZ.DE|exxonmobil.com|Größter Öl- und Gaskonzern der USA.
 UNH.DE|unitedhealthgroup.com|Größter Krankenversicherer der USA, dazu Arztpraxen und Apothekendienste unter dem Namen Optum.
 JNJ.DE|jnj.com|Medikamente und Medizintechnik. Die Konsumsparte mit Marken wie Listerine ist als Kenvue abgespalten.
 PRG.DE|pg.com|Konsumgüter mit Marken wie Pampers, Gillette, Ariel und Oral-B.
@@ -146,7 +146,7 @@ TII.DE|ti.com|Analoge Chips für Industrie und Autos, die meist über viele Jahr
 IBM.DE|ibm.com|Software, Beratung und Großrechner für Unternehmen. Zum Konzern gehört Red Hat.
 MTE.DE|micron.com|Einer der drei großen Hersteller von Speicherchips. Das Geschäft läuft in starken Auf- und Abschwüngen.
 AP2.DE|appliedmaterials.com|Maschinen für die Chipherstellung, vor allem zum Beschichten und Bearbeiten der Scheiben.
-LAR.DE|lamresearch.com|Maschinen zum Ätzen und Beschichten von Chips, besonders wichtig für Speicherhersteller.
+LAR0.DE|lamresearch.com|Maschinen zum Ätzen und Beschichten von Chips, besonders wichtig für Speicherhersteller.
 KLA.DE|kla.com|Mess- und Prüfgeräte, die Fehler bei der Chipherstellung finden.
 ITU.DE|intuit.com|Software für Steuern und Buchhaltung, in den USA mit TurboTax und QuickBooks Marktführer.
 4S0.DE|servicenow.com|Cloudsoftware, mit der große Firmen interne Abläufe und IT-Anfragen steuern.
@@ -158,7 +158,7 @@ UT8.DE|uber.com|Vermittelt Fahrten, Essenslieferungen und Fracht in vielen Länd
 1QZ.DE|coinbase.com|Größte Kryptobörse der USA. Der Kurs hängt stark an Bitcoin und dem Handelsvolumen.
 MIGA.DE|strategy.com|Softwarefirma, die heute vor allem Bitcoin hält. Die Aktie bewegt sich meist stärker als Bitcoin selbst.
 6RV.DE|applovin.com|Software, die Werbung in Apps ausspielt und optimiert.
-O9T.DE|arm.com|Entwirft die Prozessorarchitektur, die in fast jedem Smartphone steckt, und lizenziert sie.
+O9T.F|arm.com|Entwirft die Prozessorarchitektur, die in fast jedem Smartphone steckt, und lizenziert sie.
 MDO.DE|mcdonalds.com|Größte Schnellrestaurantkette nach Umsatz. Verdient viel an Miete und Gebühren der Franchisenehmer.
 NKE.DE|nike.com|Größter Sportartikelhersteller der Welt.
 WDP.DE|thewaltdisneycompany.com|Filme, Disney+, der Sportsender ESPN sowie Freizeitparks und Kreuzfahrten.
@@ -171,7 +171,7 @@ Y5C.DE|gevernova.com|Gasturbinen, Stromnetztechnik und Windräder. Wurde 2024 vo
 LOM.DE|lockheedmartin.com|Größter Rüstungskonzern der Welt, bekannt für den Kampfjet F-35.
 5UR.DE|rtx.com|Triebwerke von Pratt & Whitney, Flugzeugtechnik von Collins und Raketen von Raytheon.
 DCO.DE|deere.com|Weltgrößter Hersteller von Landmaschinen, bekannt unter John Deere.
-ALD.DE|honeywell.com|Industriekonzern mit Automatisierung, Gebäudetechnik und Luftfahrt, der sich in einzelne Firmen aufteilt.
+ALD0.DE|honeywell.com|Industriekonzern mit Automatisierung, Gebäudetechnik und Luftfahrt, der sich in einzelne Firmen aufteilt.
 UPAB.DE|ups.com|Einer der größten Paketdienste der Welt.
 GOS.DE|goldmansachs.com|Investmentbank mit Handel, Beratung bei Übernahmen und Vermögensverwaltung.
 DWD.DE|morganstanley.com|Investmentbank mit besonders großer Vermögensverwaltung.
@@ -231,5 +231,56 @@ VGWD.DE|vanguard.com|Weit gestreute Firmen aus aller Welt mit überdurchschnittl
 EUNH.DE|ishares.com|Staatsanleihen aus der Eurozone. Fallen, wenn die Zinsen steigen.
 IS04.DE|ishares.com|US-Staatsanleihen mit mehr als 20 Jahren Laufzeit. Reagieren sehr stark auf Zinsen.
 XEON.DE|dws.com|Verzinst sich etwa wie Tagesgeld zum Euro-Leitzins und schwankt kaum. Der Parkplatz für freies Geld.
+XDEW.DE|dws.com|Die Firmen des S&P 500, aber alle mit gleichem Gewicht. Die großen Technologiekonzerne zählen hier nicht mehr als die übrigen.
+SXRU.DE|ishares.com|30 große US-Konzerne, gewichtet nach ihrem Aktienkurs.
+XRS2.DE|dws.com|Rund 2.000 kleinere US-Firmen. Schwanken stärker als die Großen und hängen mehr an der US-Wirtschaft.
+EXS3.DE|ishares.com|50 mittelgroße deutsche Firmen, die Größenklasse unter dem DAX.
+EXS2.DE|ishares.com|30 deutsche Technologiefirmen.
+SXRW.DE|ishares.com|100 große Firmen der Londoner Börse, viele aus Energie, Bergbau, Banken und Konsum.
+IBCJ.DE|ishares.com|Große und mittlere Firmen aus Polen, vor allem Banken.
+SXR2.DE|ishares.com|Große kanadische Firmen, vor allem Banken, Energie und Bergbau.
+SXR1.DE|ishares.com|Große Firmen aus Australien, Hongkong, Singapur und Neuseeland.
+ICGA.DE|ishares.com|Große und mittlere chinesische Firmen, darunter Tencent und Alibaba.
+IQQT.DE|ishares.com|Firmen aus Taiwan. Der Chipfertiger TSMC hat den größten Anteil.
+IQQK.DE|ishares.com|Firmen aus Südkorea. Samsung Electronics und SK Hynix haben großes Gewicht.
+XMBR.DE|dws.com|Große brasilianische Firmen, vor allem Banken, Öl und Bergbau.
+XDWI.DE|dws.com|Maschinenbau, Luftfahrt, Bahn und Elektrotechnik aus Industrieländern.
+XDWS.DE|dws.com|Lebensmittel, Getränke und Haushaltswaren aus Industrieländern. Läuft oft ruhiger als der Gesamtmarkt.
+XDWC.DE|dws.com|Handel, Autos, Mode und Reisen aus Industrieländern. Amazon und Tesla haben großes Gewicht.
+XDWU.DE|dws.com|Strom-, Gas- und Wasserversorger aus Industrieländern.
+XWTS.DE|dws.com|Internet, Medien und Telefon aus Industrieländern, vor allem Alphabet und Meta.
+XDWM.DE|dws.com|Chemie, Bergbau und Baustoffe aus Industrieländern. Enthält Firmen, keine Rohstoffe selbst.
+IQQ6.DE|ishares.com|Immobilienfirmen aus Industrieländern mit laufenden Ausschüttungen.
+IQQI.DE|ishares.com|Betreiber von Stromnetzen, Leitungen, Straßen, Häfen und Flughäfen weltweit.
+IQQL.DE|ishares.com|Börsennotierte Beteiligungsgesellschaften, die Firmen kaufen und weiterverkaufen.
+IQQ0.DE|ishares.com|Aktien aus Industrieländern, so gemischt, dass die Schwankung möglichst klein bleibt.
+SPYD.DE|statestreet.com|US-Firmen, die ihre Dividende seit mindestens 20 Jahren jedes Jahr erhöht haben.
+USPY.DE|landg.com|Firmen, die Netzwerke, Daten und Geräte vor Angriffen schützen.
+NUKL.DE|vaneck.com|Uranförderer sowie Bauer und Betreiber von Kernkraftwerken.
+2B70.DE|ishares.com|Biotechnologie- und Pharmafirmen, die an der Nasdaq notiert sind.
+IQQQ.DE|ishares.com|Wasserversorger und Hersteller von Pumpen, Rohren und Aufbereitung.
+BATE.DE|landg.com|Firmen rund um Energiespeicher, von Lithiumförderern bis zu Batterie- und Autobauern.
+HTMW.DE|landg.com|Firmen, die Wasserstoff herstellen, speichern oder nutzen.
+JEDI.DE|vaneck.com|Firmen für Raketen, Satelliten und Satellitendienste.
+QUTM.DE|vaneck.com|Firmen, die an Quantencomputern und der Technik dafür arbeiten.
+ESP0.DE|vaneck.com|Spieleverlage und Hersteller von Spieletechnik.
+DAVV.DE|vaneck.com|Handelsplätze, Bitcoin-Schürfer und andere Firmen, die mit Kryptowährungen Geld verdienen.
+SLVR.DE|globalxetfs.eu|Firmen, die Silber fördern. Schwanken meist stärker als der Silberpreis.
+4COP.DE|globalxetfs.eu|Firmen, die Kupfer fördern. Hängen an Bau, Stromnetzen und Elektroautos.
+EUN5.DE|ishares.com|Anleihen solider Firmen in Euro. Etwas mehr Zins als Staatsanleihen, dafür etwas mehr Risiko.
+IBCI.DE|ishares.com|Staatsanleihen aus der Eurozone, deren Wert mit der Inflation mitwächst.
+VAGF.DE|vanguard.com|Tausende Anleihen aus aller Welt, gegen Währungsschwankungen zum Euro abgesichert.
+8PSB.DE|invesco.com|Anleihe, die mit echtem Silber hinterlegt ist. Silber schwankt deutlich stärker als Gold.
+PHPT.MI|wisdomtree.com|Anleihe, die mit echtem Platin hinterlegt ist. Gebraucht für Katalysatoren und Schmuck.
+PHPD.MI|wisdomtree.com|Anleihe, die mit echtem Palladium hinterlegt ist. Der größte Teil geht in Katalysatoren für Benziner.
+COPA.MI|wisdomtree.com|Folgt dem Kupferpreis über Terminkontrakte. Gilt als Gradmesser für die Weltwirtschaft.
+AIGI.MI|wisdomtree.com|Korb aus Kupfer, Aluminium, Zink und Nickel über Terminkontrakte.
+BRNT.MI|wisdomtree.com|Folgt dem Nordseeöl Brent über Terminkontrakte. Weicht wegen der laufenden Umschichtung vom Ölpreis in den Nachrichten ab.
+CRUD.MI|wisdomtree.com|Folgt dem US-Öl WTI über Terminkontrakte. Weicht wegen der laufenden Umschichtung vom Ölpreis in den Nachrichten ab.
+NGAS.MI|wisdomtree.com|Folgt dem US-Erdgas über Terminkontrakte. Verliert durch die laufende Umschichtung auf lange Sicht oft viel Wert.
+AIGA.MI|wisdomtree.com|Korb aus Getreide, Soja, Zucker, Kaffee und Baumwolle über Terminkontrakte.
+WEAT.MI|wisdomtree.com|Folgt dem Weizenpreis über Terminkontrakte.
+COFF.MI|wisdomtree.com|Folgt dem Preis für Arabica-Kaffee über Terminkontrakte.
+SXRS.DE|ishares.com|Breite Mischung aus Energie, Metallen und Agrarrohstoffen in einem Fonds.
 """
 ABOUT = {sym: (site, text) for sym, site, text in (line.split("|", 2) for line in TEXT.strip().splitlines())}

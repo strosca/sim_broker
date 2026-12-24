@@ -20,6 +20,15 @@ MAX_FINE_DAYS = 59  # und 5-Minuten-Kurse höchstens 60
 MAX_HOURLY_DAYS = 725  # Yahoo liefert Stundenkurse höchstens 730 Tage zurück
 
 
+FIGURES = ("PbRatio", "GrossProfit", "TotalAssets", "NetIncome", "StockholdersEquity", "TotalDebt", "OrdinarySharesNumber")
+REPORT = ("pb", "bps", "roe", "gpa", "debt")  # Kurs-Buchwert, Buchwert je Aktie in Euro, Eigenkapitalrendite, Bruttogewinn und Schulden je Bilanzsumme
+REPORT_LAG = 120  # Tage vom Stichtag, bis ein Bot die Zahlen kennen darf. In der EU müssen Jahresberichte nach vier Monaten vorliegen
+# Bei diesen Werten hat Yahoo die Kennzahlen nur unter dem Kürzel der Heimatbörse
+HOME = {"7DZ.DE": "XOM", "ADB.DE": "ADBE", "LAR0.DE": "LRCX", "45C.DE": "CRWD", "MIGA.DE": "MSTR", "6RV.DE": "APP", "O9T.F": "ARM", "MDO.DE": "MCD",
+        "NKE.DE": "NKE", "WDP.DE": "DIS", "SRB.DE": "SBUX", "BCO.DE": "BA", "Y5C.DE": "GEV", "ALD0.DE": "HON", "PFE.DE": "PFE", "4I1.DE": "PM",
+        "PHM7.DE": "MO", "FP3.DE": "NEE", "E7S.DE": "CEG", "22UA.DE": "BNTX", "BSP.DE": "BA.L"}
+
+
 def local(ts):
     return datetime.fromtimestamp(ts, TZ)
 
@@ -93,17 +102,23 @@ class Yahoo:
     def chart(self, sym, interval, days):
         """Liefert (Kerzen, Dividenden, Splits, letzter Kurs, Währung)."""
         now = int(time.time())
-        qs = urllib.parse.urlencode({"interval": interval, "period1": now - days * 86400,
-                                     "period2": now + 86400, "events": "div,splits"})
+        return self.get("/v8/finance/chart/", sym, parse_chart, {"interval": interval, "period1": now - days * 86400, "period2": now + 86400, "events": "div,splits"})
+
+    def reports(self, sym):
+        """Kennzahlen aus den Jahresabschlüssen als [(Stichtag, *REPORT)]."""
+        return self.get("/ws/fundamentals-timeseries/v1/finance/timeseries/", HOME.get(sym, sym), parse_reports,
+                        {"type": ",".join("annual" + x for x in FIGURES), "period1": 1262304000, "period2": int(time.time())})
+
+    def get(self, path, sym, parse, query):
         err, limited = None, 0
         for attempt in range(4):
             time.sleep(max(0, self.last + self.pause - time.time()))
             self.last = time.time()
-            url = f"{HOSTS[attempt % 2]}/v8/finance/chart/{urllib.parse.quote(sym)}?{qs}"
+            url = f"{HOSTS[attempt % 2]}{path}{urllib.parse.quote(sym)}?{urllib.parse.urlencode(query)}"
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
                 with urllib.request.urlopen(req, timeout=20) as r:
-                    return parse_chart(json.load(r))
+                    return parse(json.load(r))
             except urllib.error.HTTPError as e:
                 err = e
                 if e.code in (400, 404, 422):
@@ -140,6 +155,28 @@ def parse_chart(doc):
     px = meta.get("regularMarketPrice")
     quote = (float(px), int(meta.get("regularMarketTime") or 0)) if px else None
     return bars, divs, splits, quote, meta.get("currency"), meta.get("longName") or meta.get("shortName") or ""
+
+
+def parse_reports(doc):
+    """Nur Verhältnisse ohne Währung, denn viele Firmen berichten nicht in Euro."""
+    raw = {}
+    for r in doc["timeseries"]["result"] or []:
+        kind = r["meta"]["type"][0]
+        for x in r.get(kind) or []:
+            if x:
+                raw.setdefault(x["asOfDate"], {})[kind[6:]] = (float(x["reportedValue"]["raw"]), x.get("currencyCode"))
+    out = []
+    for day, f in sorted(raw.items()):
+        v = lambda k: f[k][0] if k in f else None
+        part = lambda a, b: a / b if a is not None and b and b > 0 else None
+        equity = v("StockholdersEquity")
+        pb = v("PbRatio")
+        euro = f.get("StockholdersEquity", (0, ""))[1] == "EUR" and equity > 0
+        row = (pb if pb and pb > 0 else None, part(equity, v("OrdinarySharesNumber")) if euro else None, part(v("NetIncome"), equity),
+               part(v("GrossProfit"), v("TotalAssets")), part(v("TotalDebt"), v("TotalAssets")))
+        if any(x is not None for x in row):
+            out.append((date.fromisoformat(day).toordinal(), *row))
+    return out
 
 
 class Feed:
@@ -234,6 +271,29 @@ class Feed:
         finally:
             self.save()
 
+    def refresh_reports(self, syms, now, progress=lambda i, n, s: None):
+        """Jahreszahlen einmal je Woche nachsehen. Ein Ausfall hält den Handel nicht auf. Liefert, ob etwas Neues kam."""
+        got, checked = False, self.s.get("reports", {})
+        try:
+            for i, sym in enumerate(syms):
+                if now - checked.get(sym, 0) < 7 * 86400:
+                    continue
+                progress(i, len(syms), sym)
+                try:
+                    rows = [(sym, *r) for r in self.y.reports(sym)]
+                    got = got or bool(set(rows) - set(self.s.q("SELECT * FROM reports WHERE sym=?", (sym,))))
+                    self.s.many("INSERT OR REPLACE INTO reports VALUES(?,?,?,?,?,?,?)", rows)
+                except Refused:
+                    break
+                except Exception as e:
+                    log.info("Firmenzahlen: %s", e)
+                    if not isinstance(e, Unusable):
+                        continue  # beim nächsten Abruf noch einmal
+                checked[sym] = now
+        finally:
+            self.s.set("reports", checked)
+        return got
+
     def save(self):
         for k in ("quotes", "titles", "fetched", "dailies", "fines"):
             self.s.set(k, getattr(self, k))
@@ -293,7 +353,7 @@ def _ffill(a):
 class Market:
     """Fertige Kerzen als Matrizen [Zeit, Wert]. Enthält nie eine laufende Kerze."""
 
-    def __init__(self, syms, kinds, ts, O, H, L, C, days, dH, dL, dC, divs=None):
+    def __init__(self, syms, kinds, ts, O, H, L, C, days, dH, dL, dC, divs=None, reports=None):
         self.syms, self.kinds = list(syms), np.array(kinds)
         self.ts, self.days = np.asarray(ts, np.int64), np.asarray(days, np.int64)
         self.valid = ~np.isnan(C)
@@ -303,6 +363,7 @@ class Market:
         self.dC, self.dH, self.dL = _ffill(dC), _ffill(dH), _ffill(dL)
         self.bar_day = np.array([day_of(int(t)) for t in self.ts], np.int64)
         self.divs = divs or {}
+        self.reports = reports or {}  # Spalte: [(Stichtag, *REPORT)] nach Zeit
         self.col = {s: i for i, s in enumerate(self.syms)}
         self.cache = {}
 
@@ -347,14 +408,22 @@ class Market:
         for sym, d, amt in store.q("SELECT sym,day,amt FROM divs"):
             if sym in col:
                 divs.setdefault(d, []).append((col[sym], amt))
-        return cls(syms, [info[s][1] for s in syms], ts, O, H, L, C, days, dH, dL, dC, divs)
+        reports = {}
+        for sym, *r in store.q("SELECT * FROM reports ORDER BY sym, day"):
+            if sym in col:
+                reports.setdefault(col[sym], []).append(r)
+        return cls(syms, [info[s][1] for s in syms], ts, O, H, L, C, days, dH, dL, dC, divs, reports)
 
     def pool(self, name):
         if name == "aktien":
             return self.kinds == "stock"
         if name == "etf":
             return self.kinds == "etf"
-        return self.kinds != "safe"
+        if name == "rohstoffe":
+            return (self.kinds == "raw") | np.isin(self.syms, ["4GLD.DE"])
+        if name == "breit":
+            return np.isin(self.kinds, ["etf", "more", "raw"]) | np.isin(self.syms, ["4GLD.DE"])
+        return np.isin(self.kinds, ["stock", "etf"])
 
 
 def _plausible(c):
