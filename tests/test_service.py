@@ -261,6 +261,20 @@ class WidenTest(Base):
         self.assertTrue(s.detail("dual-252-1-21", 1000)["paused"])   # Live-Historie bleibt
         self.assertIn(self.small["off"][1], s.m.syms)
 
+    def test_number_bots_wait_for_the_reports(self):
+        s = self.s
+        with mock.patch.object(self.y, "reports", side_effect=OSError("weg")):
+            s.store.q("DELETE FROM reports")
+            s.store.set("reports", {})
+            s.wipe()
+            s.cycle(self.now, False)
+        has = lambda: any(v.family == "zahlen" for v in s.vs)
+        self.assertFalse(has())
+        s.cycle(self.now, False)
+        self.assertTrue(has())
+        vid = next(v.vid for v in s.vs if v.family == "zahlen")
+        self.assertGreater(s.detail(vid, 10000)["stats"]["trades"], 0)  # mit Historie statt nur Bargeld
+
     def test_dead_symbol_is_skipped_for_the_day(self):
         y, calls = self.y, []
         real = y.chart
@@ -469,6 +483,14 @@ class ServiceTest(Base):
             json.dumps(a, allow_nan=False)
         json.dumps(s.company("SAP.DE", 3000, False), allow_nan=False)
 
+    def test_5d_labs(self):
+        d = self.s.labs(3000)
+        self.assertGreater(len(d["firms"]), 3)
+        self.assertEqual(sorted((x["points"] for x in d["firms"]), reverse=True), [x["points"] for x in d["firms"]])
+        self.assertTrue(all(x["bots"] for x in d["methods"]))
+        self.assertTrue(self.s.company("SAP.DE", 3000)["firm"])
+        self.assertIsNone(self.s.company("EUNL.DE", 3000)["firm"])
+
     def test_5e_fine_curves_meet_the_hourly_ones(self):
         s, b = self.s, BUDGETS.index(3000)
         for end in (None, int(s.ts[-20])):
@@ -526,7 +548,7 @@ class ServiceTest(Base):
             except urllib.error.HTTPError as e:
                 return e.code, e.read()
         js = {"Content-Type": "application/json"}
-        for p in ("/", "/api/status", "/api/settings", "/api/overview?budget=2000", "/api/ranking", "/api/matrix", "/api/markets", "/api/ideas?budget=2000&lev=0", "/api/ranking?metric=sweet&beat=1&risk=4", "/api/company?sym=SAP.DE",
+        for p in ("/", "/api/status", "/api/settings", "/api/overview?budget=2000", "/api/ranking", "/api/matrix", "/api/markets", "/api/ideas?budget=2000&lev=0", "/api/labs?budget=2000", "/api/ranking?metric=sweet&beat=1&risk=4", "/api/company?sym=SAP.DE",
                   "/api/overview?days=7", "/api/curve?vid=hold-EUNL.DE", "/api/price?sym=SAP.DE&days=7", "/api/price?sym=SAP.DE&days=92", "/api/price?sym=SAP.DE&days=100000"):
             self.assertEqual(call(p)[0], 200, p)
         self.assertEqual(call("/../store.py")[0], 404)

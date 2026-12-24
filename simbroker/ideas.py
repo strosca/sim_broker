@@ -11,7 +11,7 @@ from .strategies import COPIES, ema
 
 META = (*COPIES, "blend")  # setzen sich aus anderen Bots zusammen, zählen also nicht als eigene Meinung
 AHEAD = 21      # Handelstage, über die eine Idee bewertet wird
-WHEN = {1: "jeden Handelstag", 5: "am ersten Handelstag jeder Woche", 21: "am ersten Handelstag jedes Monats"}
+WHEN = {1: "jeden Handelstag", 5: "am ersten Handelstag jeder Woche", 21: "am ersten Handelstag jedes Monats", 63: "am ersten Handelstag jedes Quartals"}
 
 
 def column(m, j):
@@ -79,11 +79,22 @@ def exit_rule(v, one, kind="stock"):
         return out("rule", "wenn die Teilstrategie verkauft, die den Wert ausgesucht hat")
     if f == "dual" and kind == "safe":
         return out("rule", "sobald wieder genug Aktien-ETFs steigen. Bis dahin parkt er das Geld hier. Geprüft wird " + WHEN[p["takt"]])
-    when = WHEN[p.get("takt", 5 if f == "learner" else 21)]
+    when = WHEN[p.get("takt", {"learner": 5, "zahlen": 63}.get(f, 21))]
+    if f in ("faber", "volmarkt") and kind == "safe":
+        return out("rule", f"sobald der ETF wieder an der Reihe ist. Bis dahin liegt das Geld hier im Geldmarkt. Geprüft wird {when}")
+    if f == "faber":
+        n = p["tage"]
+        return out("stop", f"schließt der Kurs unter seinem {n}-Tage-Schnitt. Geprüft wird {when}", float(c[-(n - 1):, 0].mean()) if len(c) >= n else None)
+    if f == "volmarkt":
+        return out("rule", f"in Teilen, je unruhiger der Markt wird. Geprüft wird {when}")
+    if f == "tsmom":
+        return out("stop", f"liegt der Kurs unter dem Stand von vor {p['tage']} Handelstagen oder steigen {p['top']} andere Werte ruhiger. Geprüft wird {when}", float(c[-p["tage"], 0]) if len(c) >= p["tage"] else None)
     if f == "high52":
         px = float(max(np.nanmax(one.dH[-251:, 0]), last)) * (1 - p["abstand"] / 100)
         return out("stop", f"liegt der Kurs mehr als {p['abstand']} % unter dem Jahreshoch oder sind {p['top']} andere Werte näher dran. Geprüft wird {when}", px)
-    what = {"momentum": "stärksten", "dual": "stärksten", "lowvol": "ruhigsten", "factors": "besten nach Punkten", "learner": "besten nach Prognose"}.get(f, "besten")
+    what = {"momentum": "stärksten", "dual": "stärksten", "lowvol": "ruhigsten", "factors": "besten nach Punkten", "learner": "besten nach Prognose",
+            "zahlen": "besten nach Firmenzahlen", "residual": "stärksten unabhängig vom Markt", "frog": "stetigsten", "steady": "stärksten", "nomax": "ruhigsten nach Tagessprüngen",
+            "lowbeta": "unabhängigsten vom Markt", "reversal": "größten Verlierern des Monats"}.get(f, "besten")
     top = p["top"]
     return out("rule", (f"wenn der Wert nicht mehr zu den {top} {what} gehört." if top > 1 else "wenn ein anderer Wert vorn liegt.") + f" Geprüft wird {when}", top=top)
 
@@ -96,7 +107,7 @@ def reason(v, note, place):
     if f == "factors" and place:
         parts = [n for k, n in (("w_momentum", "Momentum"), ("w_trend", "Trend"), ("w_ruhe", "Ruhe"), ("w_dip", "Rücksetzer")) if v.p[k]]
         return f"Platz {place} nach Punkten für {', '.join(parts)}"
-    if f in ("momentum", "dual"):
+    if f in ("momentum", "dual", "steady", "reversal", "tsmom"):
         return f"Kurs {note}" + (f", Platz {place}" if place else "")
     return note
 

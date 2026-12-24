@@ -1,6 +1,7 @@
 """Künstliche Kurse, nur für Tests und zum Ausprobieren der Oberfläche ohne Netz."""
 import time
 import zlib
+from datetime import date
 
 import numpy as np
 
@@ -56,3 +57,9 @@ class FakeYahoo:
             O, H, L, C = k(o * f)[:, 0], k(h * f).max(1), k(l * f).min(1), k(c * f)[:, -1]
             bars = [(at(d, 9), O[i], H[i], L[i], C[i], 1.0) for i, d in enumerate(dd)]
         return bars, [], splits, (bars[-1][4], int(now)), "EUR", sym
+
+    def reports(self, sym):
+        """Vier Jahresabschlüsse mit festen Zufallszahlen, jede fünfte Firma ist eine Bank ohne Bruttogewinn."""
+        rng = np.random.default_rng(zlib.crc32(sym.encode()) + 2)
+        this = local(self.clock()).year
+        return [(date(y, 12, 31).toordinal(), rng.uniform(0.5, 12), None, rng.uniform(-0.1, 0.4), None if zlib.crc32(sym.encode()) % 5 == 0 else rng.uniform(0.1, 0.6), rng.uniform(0, 0.6)) for y in range(this - 4, this)]

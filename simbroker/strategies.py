@@ -12,6 +12,7 @@ from datetime import date
 
 import numpy as np
 
+from .market import REPORT_LAG
 from .universe import BASKET
 
 Signal = namedtuple("Signal", "W dec power note")
@@ -114,14 +115,14 @@ def macd_hist(m, tf, fast, slow, sig):
 
 # ---------------------------------------------------------------- Bausteine
 def every(m, n):
-    """Entscheidung alle n Handelstage: 1 täglich, 5 am Wochenanfang, 21 am Monatsanfang."""
+    """Entscheidung alle n Handelstage: 1 täglich, 5 am Wochenanfang, 21 am Monatsanfang, 63 am Quartalsanfang."""
     d = m.days
     if n <= 1:
         return np.ones(len(d), bool)
     if n <= 5:
         key = np.array([(x - 1) // 7 for x in d])
     else:
-        key = np.array([date.fromordinal(int(x)).year * 12 + date.fromordinal(int(x)).month for x in d])
+        key = np.array([date.fromordinal(int(x)).year * 12 + date.fromordinal(int(x)).month - 1 for x in d]) // (1 if n <= 21 else 3)
     return np.concatenate([[True], key[1:] != key[:-1]])
 
 
@@ -338,6 +339,205 @@ def learner(m, p):
     return Signal(fill(top(pred, use, p["top"]), dec), dec, rank100(pred[-1], use[-1]), notes("Prognose {:+.2f}", pred[-1]))
 
 
+# ---------------------------------------------------------------- Methoden aus Studien (Reiter Labs)
+def _lagged(m, long, skip):
+    """Rendite über long Tage, ohne die letzten skip Tage."""
+    c, r = m.dC, np.full(m.dC.shape, np.nan)
+    if len(c) > long:
+        r[long:] = c[long - skip:len(c) - skip] / c[:len(c) - long] - 1
+    return r
+
+
+@memo
+def _daily(m, tf):
+    """Tagesrenditen der Werte und als Markt der Durchschnitt aller Aktien."""
+    r = np.full(m.dC.shape, np.nan)
+    r[1:] = np.log(m.dC[1:] / m.dC[:-1])
+    r = np.where(np.isfinite(r), r, np.nan)
+    s = r[:, m.kinds == "stock"]
+    return r, np.nansum(s, 1) / np.maximum(np.isfinite(s).sum(1), 1)
+
+
+def _sum(x, n):
+    """Gleitende Summe über n Zeilen, NaN sobald eine fehlt."""
+    out = np.full(x.shape, np.nan)
+    if len(x) >= n:
+        pad = lambda a: np.vstack([np.zeros((1, x.shape[1])), np.cumsum(a, 0)])
+        c, k = pad(np.nan_to_num(x)), pad(np.isfinite(x).astype(float))
+        out[n - 1:] = np.where(k[n:] - k[:-n] == n, c[n:] - c[:-n], np.nan)
+    return out
+
+
+@memo
+def beta(m, tf, n):
+    """Wie stark ein Wert mitgeht, wenn sich der Markt um 1 % bewegt, samt dem Anteil, der nicht am Markt hängt."""
+    r, mk = _daily(m, "d")
+    x = np.where(np.isfinite(r), mk[:, None], np.nan)
+    sx, sy = _sum(x, n), _sum(r, n)
+    b = (_sum(x * r, n) - sx * sy / n) / (_sum(x * x, n) - sx * sx / n)
+    return b, (sy - b * sx) / n
+
+
+def residual(m, p):
+    """Blitz, Huij, Martens: Momentum nur aus dem Teil der Rendite, den der Markt nicht erklärt."""
+    r, mk = _daily(m, "d")
+    b, a = beta(m, "d", p["fenster"])
+    x = np.where(np.isfinite(r), mk[:, None], np.nan)
+    n = 231  # zwölf Monate ohne den letzten
+    late = lambda z: np.vstack([np.full((21, z.shape[1]), np.nan), z[:-21]])[:len(z)]
+    sy, sx, syy, sxx, sxy = (late(_sum(z, n)) for z in (r, x, r * r, x * x, x * r))
+    e = sy - a * n - b * sx
+    ee = syy + n * a * a + b * b * sxx - 2 * a * sy - 2 * b * sxy + 2 * a * b * sx
+    s = e / np.sqrt(np.maximum(ee - e * e / n, 1e-12))
+    ok = m.pool("aktien") & (s > 0)
+    dec = every(m, 21)
+    return Signal(fill(top(s, ok, p["top"]), dec), dec, rank100(s[-1], ok[-1]), notes("{:+.0f} % unabhängig vom Markt", e[-1] * 100))
+
+
+def frog(m, p):
+    """Da, Gurun, Warachka: Gewinner, die in vielen kleinen Schritten gestiegen sind."""
+    r, past = _daily(m, "d")[0], _lagged(m, 252, 21)
+    up = np.vstack([np.full((21, r.shape[1]), np.nan), _sum(np.where(np.isfinite(r), (r > 0).astype(float), np.nan), 231)[:-21]])[:len(r)] / 231
+    ok = m.pool("aktien") & (past > 0)
+    lead = top(past, ok, p["auswahl"]) > 0
+    dec = every(m, 21)
+    return Signal(fill(top(up, lead, p["top"]), dec), dec, rank100(up[-1], lead[-1]), notes("an {:.0f} % der Tage gestiegen", up[-1] * 100))
+
+
+def steady(m, p):
+    """Barroso, Santa-Clara: Momentum, das bei hoher eigener Schwankung weniger Geld einsetzt."""
+    past = _lagged(m, 252, 21)
+    ok = m.pool("aktien") & (past > 0)
+    dec = every(m, 21)
+    W = fill(top(past, ok, p["top"]), dec)
+    g = np.zeros((len(W), 1))
+    g[1:, 0] = (W[:-1] * np.nan_to_num(m.dC[1:] / m.dC[:-1] - 1)).sum(1)
+    risk = _window(g, 126, np.std) * np.sqrt(252)
+    use = np.minimum(1, p["ziel"] / 100 / np.where(risk > 0, risk, np.nan))
+    W = fill(W * np.nan_to_num(use), dec)
+    return Signal(W, dec, rank100(past[-1], ok[-1]), notes("{:+.0f} % in 12 Monaten", past[-1] * 100))
+
+
+def calm_max(m, p):
+    """Bali, Cakici, Whitelaw: einen Bogen um Aktien machen, die zuletzt einen großen Sprung hatten."""
+    r = np.expm1(_daily(m, "d")[0])
+    x = _window(r, 21, np.max)
+    ok = m.pool("aktien")
+    dec = every(m, 21)
+    return Signal(fill(top(-x, ok, p["top"]), dec), dec, rank100(-x[-1], ok), notes("größter Sprung {:+.1f} %", x[-1] * 100))
+
+
+def low_beta(m, p):
+    """Frazzini, Pedersen: Aktien, die wenig am Markt hängen."""
+    b = beta(m, "d", p["tage"])[0]
+    ok = m.pool("aktien")
+    dec = every(m, 21)
+    return Signal(fill(top(-b, ok, p["top"]), dec), dec, rank100(-b[-1], ok), notes("Beta {:.2f}", b[-1]))
+
+
+def reversal(m, p):
+    """Jegadeesh: die Verlierer des letzten Monats."""
+    r, ok = ret(m, "d", 21), m.pool("aktien")
+    dec = every(m, 21)
+    return Signal(fill(top(-r, ok, p["top"]), dec), dec, rank100(-r[-1], ok), notes("{:+.0f} % im Monat", r[-1] * 100))
+
+
+def own_trend(m, p):
+    """Moskowitz, Ooi, Pedersen: Jeder Markt wird nur mit seiner eigenen Vergangenheit verglichen."""
+    r, s = ret(m, "d", p["tage"]), vol(m, "d", 63)
+    ok = m.pool("breit") & (r > 0)
+    dec = every(m, 21)
+    return Signal(fill(top(r / s, ok, p["top"], 1 / s), dec), dec, rank100((r / s)[-1], ok[-1]), notes("{:+.0f} % in " + str(p["tage"]) + " Tagen", r[-1] * 100))
+
+
+def _switch(m, p, share, note):
+    """Ein ETF mit dem Anteil share, der Rest liegt im Geldmarkt."""
+    W = np.zeros(m.dC.shape)
+    if p["wert"] in m.col:
+        x = np.nan_to_num(share(m.dC[:, [m.col[p["wert"]]]]))[:, 0]
+        W[:, m.col[p["wert"]]] = x
+        if "XEON.DE" in m.col and p["wert"] != "XEON.DE":
+            W[:, m.col["XEON.DE"]] = np.where(np.isfinite(m.dC[:, m.col["XEON.DE"]]), 1 - x, 0)
+    dec = every(m, 21)
+    W = fill(W, dec)
+    return Signal(W, dec, W[-1] * 100, ["" if w <= 0 else "Geldmarkt" if s == "XEON.DE" else note(w) for s, w in zip(m.syms, W[-1])])
+
+
+def faber(m, p):
+    """Faber: investiert, solange der Kurs über seinem Zehn-Monats-Schnitt liegt."""
+    return _switch(m, p, lambda c: (c > _window(c, p["tage"], np.mean)).astype(float), lambda w: f"über dem {p['tage']}-Tage-Schnitt")
+
+
+def vol_market(m, p):
+    """Moreira, Muir: je stärker der Markt schwankt, desto weniger Geld steckt darin."""
+    def share(c):
+        r = np.full(c.shape, np.nan)
+        r[1:] = np.log(c[1:] / c[:-1])
+        return np.minimum(1, (p["ziel"] / 100) ** 2 / (_window(r, 21, np.var) * 252))
+    return _switch(m, p, share, lambda w: f"{w * 100:.0f} % Anteil")
+
+
+@memo
+def figures(m, tf):
+    """Kennzahlen je Tag und Aktie, so wie man sie damals kennen konnte: erst REPORT_LAG Tage nach dem Stichtag.
+
+    Der Buchwert wird mit dem heutigen Kurs verglichen, darum ändert sich „günstig“ jeden Tag.
+    """
+    out = {k: np.full(m.dC.shape, np.nan) for k in ("buch", "gewinn", "roe", "gpa", "schulden")}
+    num = lambda x: np.nan if x is None else x
+    for j, rows in m.reports.items():
+        c = m.dC[:, j]
+        for day, pb, bps, roe, gpa, debt in rows:
+            a = np.searchsorted(m.days, day + REPORT_LAG)
+            k = np.searchsorted(m.days, day, "right") - 1
+            if a >= len(c):
+                break
+            if pb and k >= 0:
+                bp = c[k] / c[a:] / pb
+            else:
+                bp = num(bps) / c[a:]
+            out["buch"][a:, j], out["gewinn"][a:, j] = bp, bp * num(roe)
+            out["roe"][a:, j], out["gpa"][a:, j], out["schulden"][a:, j] = num(roe), num(gpa), num(debt)
+            old = np.searchsorted(m.days, day + REPORT_LAG + 500)  # fehlt der Nachfolger, veraltet der Bericht
+            for x in out.values():
+                x[old:, j] = np.nan
+    return out
+
+
+def _place(x, ok):
+    """Rang je Zeile von 0 (schlechtester) bis 1 (bester)."""
+    s = np.where(ok & np.isfinite(x), x, np.inf)
+    n = np.isfinite(s).sum(1, keepdims=True)
+    r = np.argsort(np.argsort(s, axis=1, kind="stable"), axis=1, kind="stable") / np.maximum(n - 1, 1)
+    return np.where(np.isfinite(s), r, np.nan)
+
+
+@memo
+def marks(m, tf):
+    """Noten von 0 bis 1 für günstig, profitabel und stabil. Banken und Versicherer werden nur untereinander verglichen."""
+    f, stock = figures(m, "d"), m.pool("aktien")
+    trade = np.isfinite(f["gpa"])  # Finanzfirmen weisen keinen Bruttogewinn aus
+    out = {k: np.full(m.dC.shape, np.nan) for k in ("guenstig", "gut", "stabil")}
+    for bank, group in ((False, stock & trade), (True, stock & ~trade)):
+        rank = lambda x: _place(x, group)
+        good = rank(f["roe"]) if bank else (rank(f["gpa"]) + rank(f["roe"])) / 2
+        for k, v in (("guenstig", (rank(f["buch"]) + rank(f["gewinn"])) / 2), ("gut", good), ("stabil", rank(-f["schulden"]))):
+            out[k] = np.where(group, v, out[k])
+    return out
+
+
+def numbers(m, p):
+    """Punkte nach Firmenzahlen, auf Wunsch zusammen mit Momentum."""
+    k = marks(m, "d")
+    past = _lagged(m, 252, 21)
+    parts = [(p["w_guenstig"], k["guenstig"]), (p["w_gut"], k["gut"]), (p["w_stabil"], k["stabil"]), (p["w_momentum"], _place(past, m.pool("aktien")))]
+    total = sum(w for w, _ in parts)
+    s = sum(w * x for w, x in parts if w) / total if total else np.full(m.dC.shape, np.nan)
+    ok = m.pool("aktien") & np.isfinite(s)
+    dec = every(m, 63)
+    return Signal(fill(top(s, ok, p["top"]), dec), dec, rank100(s[-1], ok[-1]), notes("{:.0f} von 100 Punkten", s[-1] * 100))
+
+
 def h_ema(m, p):
     f, s = ema(m, "h", p["kurz"]), ema(m, "h", p["lang"])
     gap, ok = f / s - 1, m.pool(p["pool"])
@@ -449,6 +649,32 @@ FAMILIES = {
     "hrsi": dict(name="Stunden-RSI", cat="Stundentakt", tf="h", fn=h_dip, label="Stunden-RSI{rsi} unter {kauf} · Top {top}{pooltxt}",
                  desc="Kauft Einbrüche innerhalb des Tages, solange der Trend hält.",
                  params=dict(rsi=("RSI-Länge", (2, 30, 1)), kauf=("Kauf unter RSI", (2, 50, 1)), verkauf=("Verkauf über RSI", (40, 95, 1)), top=TOP, pool=POOL)),
+    "zahlen": dict(name="Firmenzahlen", cat="Firmenzahlen", tf="d", fn=numbers, reports=True, label="{zahlentxt} · Top {top}",
+                   desc="Punkte dafür, wie günstig, profitabel und stabil eine Firma laut Jahresbericht ist, auf Wunsch dazu Momentum.",
+                   params=dict(w_guenstig=("Gewicht günstig", (0, 5, 1)), w_gut=("Gewicht profitabel", (0, 5, 1)), w_stabil=("Gewicht stabil", (0, 5, 1)),
+                               w_momentum=("Gewicht Momentum", (0, 5, 1)), top=TOP)),
+    "residual": dict(name="Eigenes Momentum", cat="Momentum", tf="d", fn=residual, label="Eigenes Momentum {fenster}T · Top {top}",
+                     desc="Momentum nur aus dem Teil des Anstiegs, den der Gesamtmarkt nicht erklärt.",
+                     params=dict(fenster=("Vergleich mit dem Markt in Tagen", (231, 756, 1)), top=TOP)),
+    "frog": dict(name="Stetige Gewinner", cat="Momentum", tf="d", fn=frog, label="Stetige Gewinner · Top {top} aus {auswahl}",
+                 desc="Kauft Gewinner, die in vielen kleinen Schritten gestiegen sind statt in einem Sprung.",
+                 params=dict(auswahl=("Auswahl aus den stärksten", (10, 100, 1)), top=TOP)),
+    "steady": dict(name="Gebremstes Momentum", cat="Momentum", tf="d", fn=steady, label="Gebremstes Momentum {ziel} % · Top {top}",
+                   desc="Momentum, das weniger Geld einsetzt, sobald die eigenen Werte stark schwanken.",
+                   params=dict(ziel=("Zielschwankung in %", (5, 40, 1)), top=TOP)),
+    "nomax": dict(name="Ohne Lottoscheine", cat="Faktoren", tf="d", fn=calm_max, label="Ohne Lottoscheine · Top {top}",
+                  desc="Hält Aktien, die im letzten Monat keinen großen Tagessprung hatten.", params=dict(top=TOP)),
+    "lowbeta": dict(name="Niedriges Beta", cat="Faktoren", tf="d", fn=low_beta, label="Niedriges Beta {tage}T · Top {top}",
+                    desc="Hält Aktien, die sich am wenigsten vom Gesamtmarkt mitziehen lassen.", params=dict(tage=("Messzeitraum in Tagen", (60, 756, 1)), top=TOP)),
+    "reversal": dict(name="Verlierer des Monats", cat="Rücksetzer", tf="d", fn=reversal, label="Verlierer des Monats · Top {top}",
+                     desc="Kauft jeden Monat die Aktien, die im letzten Monat am meisten verloren haben.", params=dict(top=TOP)),
+    "tsmom": dict(name="Eigener Trend", cat="Trend", tf="d", fn=own_trend, label="Eigener Trend {tage}T · Top {top} ETFs und Rohstoffe",
+                  desc="Hält jeden Markt nur, solange er gegenüber seiner eigenen Vergangenheit steigt. Ruhige Märkte bekommen mehr Geld.",
+                  params=dict(tage=("Rendite über Tage", (21, 252, 1)), top=TOP)),
+    "faber": dict(name="Zehn-Monats-Regel", cat="Trend", tf="d", fn=faber, label="Zehn-Monats-Regel {wertname}" , desc="Hält einen ETF nur, solange er über seinem langen Durchschnitt liegt, sonst Geldmarkt.",
+                  params=dict(wert=("Wert", "SYM"), tage=("Durchschnitt in Tagen", (50, 300, 1)))),
+    "volmarkt": dict(name="Schwankungsbremse", cat="Faktoren", tf="d", fn=vol_market, label="Schwankungsbremse {wertname} {ziel} %", desc="Je unruhiger der Markt, desto mehr Geld liegt im Geldmarkt.",
+                     params=dict(wert=("Wert", "SYM"), ziel=("Zielschwankung in %", (5, 40, 1)))),
     "follow": dict(name="Folge den Besten", cat="Meta", tf="d", fn=None, label="Folge Top {anzahl} · {tage}T",
                    desc="Kopiert jede Woche die Bots, die zuletzt am besten liefen. Zeigt, ob sich Nachmachen lohnt.",
                    params=dict(tage=("Bestenliste über Tage", (10, 252, 1)), anzahl=("Anzahl Bots", (1, 15, 1)))),
@@ -505,6 +731,10 @@ class Variant:
         extra = dict(self.p, mixname=BLENDS.get(self.p.get("mix"), ("",))[0], wertname="Aktienkorb" if self.p.get("wert") == "KORB" else names.get(self.p.get("wert"), self.p.get("wert")),
                      pooltxt={"aktien": " Aktien", "etf": " ETFs", "rohstoffe": " Rohstoffe", "breit": " ETFs und Rohstoffe"}.get(self.p.get("pool"), ""),
                      risikotxt=" · risikogewichtet" if self.p.get("risiko") else "")
+        if self.family == "zahlen":
+            use = [(n, self.p[k]) for k, n in (("w_guenstig", "günstig"), ("w_gut", "profitabel"), ("w_stabil", "stabil"), ("w_momentum", "Momentum")) if self.p[k]]
+            same = len({w for _, w in use}) < 2
+            extra["zahlentxt"] = "Firmenzahlen " + ", ".join(n if same else f"{w}× {n}" for n, w in use)
         t = self.f["label"].format(**extra)
         return t.replace(".", ",") if self.family == "bollinger" else t
 
@@ -561,6 +791,12 @@ def defaults():
         out += V("factors", w_momentum=1, w_trend=1, w_ruhe=1, w_dip=1, top=5, takt=5, pool=pool)
     out += V("momentum", tage=126, pause=0, top=2, takt=5, pool="rohstoffe", risiko=0)
     out += V("trend", kurz=20, lang=100, top=3, pool="rohstoffe") + V("breakout", hoch=55, tief=20, top=3, pool="rohstoffe")
+    # Methoden aus Studien, mit den Einstellungen der Studien und nicht nach dem besten Ergebnis hier ausgesucht
+    for a, b, c, d in [(1, 0, 0, 0), (0, 1, 0, 0), (1, 1, 1, 0), (1, 1, 0, 1)]:
+        out += V("zahlen", w_guenstig=a, w_gut=b, w_stabil=c, w_momentum=d, top=10)
+    out += V("residual", fenster=756, top=10) + V("frog", auswahl=40, top=10) + V("steady", ziel=12, top=10)
+    out += V("nomax", top=10) + V("lowbeta", tage=252, top=10) + V("reversal", top=10) + V("tsmom", tage=252, top=10)
+    out += V("faber", wert="EUNL.DE", tage=210) + V("volmarkt", wert="EUNL.DE", ziel=12)
     for x in BLENDS:
         out += V("blend", (1, 2) if x in ("ruhe", "alle") else (1,), mix=x)
     return out

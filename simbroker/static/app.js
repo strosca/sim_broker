@@ -339,9 +339,10 @@ function glance(d) {
   show(state.glance);
   return h("section.card", null, h("h2", null, "Jetzt im Blick"), bar, list);
 }
-const budgetPick = () => h("label.budget", null, "Startbudget ", h("select", { onchange: (e) => { save("budget", +e.target.value); draw(); } }, BUDGETS.map((b) => h("option", { value: String(b), selected: b === state.budget }, eur(b, 0)))));
-const homeTabs = () => chips([["bots", "Bots"], ["ideas", "Ideen"]], view.page === "ideen" ? "ideas" : "bots", (v) => { save("home", v); visit(homeLink()); }, true);
-const homeLink = () => (state.home === "ideas" ? "#/ideen" : "#/");
+const budgetPick = () => h("label.budget", null, h("span", null, "Startbudget"), h("select", { "aria-label": "Startbudget", onchange: (e) => { save("budget", +e.target.value); draw(); } }, BUDGETS.map((b) => h("option", { value: String(b), selected: b === state.budget }, eur(b, 0)))));
+const HOME = { bots: "", ideas: "ideen", labs: "labs" }; // Teilseiten der Übersicht
+const homeTabs = () => chips([["bots", "Bots"], ["ideas", "Ideen"], ["labs", "Labs"]], Object.keys(HOME).find((k) => HOME[k] === view.page), (v) => { save("home", v); visit(homeLink()); }, true);
+const homeLink = () => "#/" + (HOME[state.home] || "");
 async function pageHome() {
   const d = await load(`overview?budget=${state.budget}&lev=${+state.lev}` + (calm() ? "&days=" + RANGES.find((r) => r[0] === (state.homeRange || "max"))[2] : ""));
   state.tile = Math.min(state.tile || 0, d.tiles.length - 1);
@@ -422,6 +423,48 @@ async function pageIdeas() {
       d.sold.map((x) => symLine({ ...x, note: `${many(x.bots, "Bot", "Bots")}, ${when(x.ts)} zu ${eur(x.px)}` }, h("div.num", null, h("div", null, eur(x.now)), h("div.small." + tone(x.now / x.px - 1), null, pct(x.now / x.px - 1) + " seitdem"))))))];
 }
 
+// ---------------------------------------------------------------- Labs
+const LEVEL = { ja: ["Gut belegt", "up"], offen: ["Umstritten", "mid"], nein: ["Ohne Beleg", "down"], eigen: ["Eigene Idee", ""] };
+const paperLinks = (list) => list.map((p) => h("a.paper", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, p.title));
+const ratio1 = (v) => (v == null ? "–" : N1.format(v)), share0 = (v) => (v == null ? "–" : N0.format(v * 100) + " %");
+/** Eine Firma nach ihren Zahlen: links Name und Punkte, darunter die Rechnung */
+const firmLine = (x) => symLine({ ...x, note: `${x.loss ? "Verlust" : "KGV " + ratio1(x.kgv)}, KBV ${ratio1(x.kbv)}, Rendite ${share0(x.roe)}` }, h("b.num", null, N0.format(x.points * 100)));
+const firmStats = (f, stat) => h("dl.stats", null, stat("Kurs je Gewinn (KGV)", f.loss ? "Verlust" : ratio1(f.kgv)), stat("Kurs je Buchwert (KBV)", ratio1(f.kbv)), stat("Eigenkapitalrendite", share0(f.roe)), stat("Schulden je Bilanzsumme", share0(f.debt)),
+  ["günstig", "profitabel", "stabil"].map((t, i) => stat(`Punkte ${t}`, f.marks[i] == null ? "–" : `${N0.format(f.marks[i] * 100)} von 100`)));
+function methodCard(x) {
+  const [label, color] = LEVEL[x.level];
+  const box = fold("", h("div.fold-body.idea", null,
+    x.papers.length > 0 && h("p.papers", null, paperLinks(x.papers)),
+    h("h3", null, x.papers.length ? "Was die Forschung fand" : "Hintergrund"), h("p", null, x.finding), h("h3", null, "So ist es hier gebaut"), h("p", null, x.how),
+    h("h3", null, "Bots dazu"), x.bots.length ? x.bots.slice(0, 6).map((b) => h("a.line", { href: botLink(b.vid) }, h("div.grow.cut", null, b.name), h("b.num." + tone(b.ret), null, pct(b.ret)))) : h("p.dim", null, "Startet, sobald die Firmenzahlen geladen sind."),
+    x.bots.length > 6 && h("p.small.dim", null, `und ${x.bots.length - 6} weitere`)), false, "lab:" + x.title);
+  box.classList.add("card", "pick");
+  box.firstElementChild.replaceChildren(h("div.grow", null, h("div.cut", { style: "font-weight:600" }, x.title), h("div.small.dim", null, h("i.dot" + (color && "." + color)), label)),
+    x.mean == null ? "" : h("div.num", null, h("b." + tone(x.mean), null, pct(x.mean)), h("div.small.dim", null, x.bots.length > 1 ? `Schnitt aus ${x.bots.length}` : "1 Bot")));
+  return box;
+}
+async function pageLabs() {
+  const d = await load(`labs?budget=${state.budget}&lev=${+state.lev}`), n = (l) => d.methods.filter((x) => x.level === l).length;
+  const top = calm() ? [h("div.lead-top", null, homeTabs(), budgetPick())] : [h("div.head", null, h("h1", null, "Übersicht"), homeTabs(), levToggle()), h("div.bar-row", null, budgetChips())];
+  const group = (title, l) => [h("h2.sep", null, title), l.map(methodCard)], by = (...k) => d.methods.filter((x) => k.includes(x.level));
+  return [...(calm() ? [] : top), h("div.stack.narrow", null, calm() && top,
+    h("section.card", null, h("h2", null, "Forschung oder Bauchgefühl?"),
+      h("p", null, `Hinter ${n("ja")} von ${d.methods.length} Methoden steht Forschung, die einen Vorteil fand. ${n("offen")} sind umstritten, bei ${n("nein")} fanden Studien keinen, und ${n("eigen") === 1 ? "eine ist" : n("eigen") + " sind"} unsere eigene Idee.`),
+      h("p", { style: "margin-top:8px" }, `Die Prozente zeigen, was die Bots hier seit ${when(d.start)} daraus gemacht haben. Der MSCI World kam in der Zeit auf `, h("b." + tone(d.bench), null, pct(d.bench)), "."),
+      fold("So liest du das", [h("p.dim", null, "Studien messen über Jahrzehnte, hier läuft erst rund ein Jahr. Ein gut belegtes Verfahren kann darin hinten liegen und eine Chartregel vorn."),
+        h("p.dim", { style: "margin-top:6px" }, "Eine Auswertung vieler solcher Methoden fand außerdem: Nach der Veröffentlichung fiel ihr Ertrag um 58 %. ", paperLinks([d.decay])),
+        h("p.dim", { style: "margin-top:6px" }, "Die meisten Studien kaufen Gewinner und wetten zugleich gegen Verlierer. Die Bots hier kaufen nur. Außerdem enthält die Aktienliste die großen Firmen von heute, das schönt alle Aktien-Bots.")], false, "labs-howto")),
+    h("section.card", null, h("h2", null, "Bewertung nach Firmenzahlen"),
+      d.firms.length ? [h("p", null, `Von ${d.rated} Aktien haben diese gerade die meisten Punkte für günstig, profitabel und stabil. 100 ist das Höchste.`), h("div", { style: "margin-top:6px" }, d.firms.map(firmLine))] : h("p.dim", null, "Die Jahreszahlen werden gerade geladen."),
+      fold("So bewertet man eine Firma", h("div.idea", null,
+        h("h3", null, "Ist sie günstig?"), h("p", null, "Das KGV teilt den Kurs durch den Gewinn je Aktie. Bei 100 € Kurs und 5 € Gewinn ist es 20, du zahlst also 20 Jahresgewinne. Das KBV vergleicht den Kurs mit dem, was der Firma nach Abzug der Schulden gehört."),
+        h("h3", null, "Ist sie profitabel?"), h("p", null, "Die Eigenkapitalrendite sagt, wie viel Gewinn aus 100 € eigenem Geld wird. Dazu zählt der Bruttogewinn je Bilanzsumme."),
+        h("h3", null, "Ist sie stabil?"), h("p", null, "Je weniger Schulden im Verhältnis zur Bilanzsumme, desto mehr Punkte."),
+        h("h3", null, "Wie entstehen die Punkte?"), h("p", null, "Alle Aktien werden der Reihe nach sortiert. Die beste bekommt 100 Punkte, die schlechteste 0. Banken und Versicherer zählen nur untereinander, weil ihre Bilanzen anders aussehen. KI ist nicht im Spiel."),
+        h("h3", null, "Woher kommen die Zahlen?"), h("p", null, "Aus den letzten Jahresberichten über Yahoo Finance. Die Bots dürfen sie erst 120 Tage nach dem Stichtag nutzen, auch rückwirkend. Yahoo nennt aber den heutigen Stand der Berichte, spätere Korrekturen stecken also schon darin.")), false, "labs-firms")),
+    group("Gut belegt", by("ja")), group("Umstritten", by("offen")), group("Ohne Beleg oder eigene Idee", by("nein", "eigen")))];
+}
+
 const PERIODS = [["all", "Gesamt"], ["live", "Live"], ["1d", "1T"], ["1w", "1W"], ["1m", "1M"], ["3m", "3M"], ["6m", "6M"]];
 const pick = (label, items, key) => h("select", { "aria-label": label, onchange: (e) => { state[key] = e.target.value; draw(); } }, items.map(([v, t]) => h("option", { value: v, selected: state[key] === v }, t)));
 const metricPick = () => pick("Wertung", [["ret", "Nach Rendite"], ["sharpe", "Nach Rendite je Risiko"], ["adjusted", "Nach Sternen"]], "metric");
@@ -477,7 +520,7 @@ async function pageCharts(sub) {
   const rows = await load(`ranking?budget=${state.budget}&${q}&cmp=${state.cmp}&cat=${encodeURIComponent(state.cat)}`);
   if (state.metric === "sharpe") rows.forEach((x) => (x.byRisk = true));
   if (state.metric !== "ret" || state.period !== "all") rows.forEach((x) => (x.part = true)); // Bestplätze gelten für die Gesamtrendite
-  const list = h("div" + (calm() ? ".card" : "")), cats = ["Momentum", "Trend", "Rücksetzer", "Faktoren", "Lernend", "Saison", "Stundentakt", "Meta", "Vergleich"];
+  const list = h("div" + (calm() ? ".card" : "")), cats = ["Momentum", "Trend", "Rücksetzer", "Faktoren", "Firmenzahlen", "Lernend", "Saison", "Stundentakt", "Meta", "Vergleich"];
   const fill = () => {
     const f = state.find.toLowerCase(), hit = rows.filter((x) => (x.name + " " + x.cat + " " + x.family).toLowerCase().includes(f));
     list.replaceChildren(...(hit.length ? hit.map(rankRow) : [h("div.empty", null, "Kein Bot passt zu dieser Suche.")]));
@@ -704,7 +747,8 @@ function articleCard(vid, budget, desc) {
       const a = await api(`article?vid=${encodeURIComponent(vid)}&budget=${budget}`);
       body.replaceChildren(h("div.article", null, h("p", null, a.idea), h("h3", null, "So geht er vor"), h("ol", null, a.steps.map((t) => h("li", null, t))),
         ...(a.examples.length ? [h("h3", null, "Beispiele aus seinen echten Trades"), a.done > 0 && h("p.dim", null, `Bisher hat er ${a.done} Positionen abgeschlossen, ${a.won} davon mit Gewinn.`), a.examples.map(example)].flat() : [h("p.dim", null, "Beispiele erscheinen hier, sobald der Bot die erste Position wieder verkauft hat.")]),
-        h("h3", null, "Wann das gut klappt"), h("p", null, a.good), h("h3", null, "Wann es schiefgeht"), h("p", null, a.bad)));
+        h("h3", null, "Wann das gut klappt"), h("p", null, a.good), h("h3", null, "Wann es schiefgeht"), h("p", null, a.bad),
+        a.lab && [h("h3", null, "Was die Forschung sagt"), h("p", null, h("b", null, LEVEL[a.lab.level][0] + ". "), a.lab.finding), a.lab.papers.length > 0 && h("p.papers", null, paperLinks(a.lab.papers))]));
     } catch (e) { body.replaceChildren(h("p.dim", null, e.message)); }
   };
   const box = foldCard(h("section", null, h("h2", null, "So arbeitet der Bot"), h("p.dim", { style: "margin-bottom:10px" }, desc), body), false, key);
@@ -732,6 +776,7 @@ async function pageWert(sym, v) {
     h("section.card.lead", null, h("div.firm", null, badge(d), h("div", { style: "min-width:0" }, h("h2.cut", null, d.name), h("div.small.dim", null, `${d.kind} · ${d.sym}`))), h("div.big", null, eur(d.px)), box, quick),
     d.text && h("section.card", null, h("h2", null, "Kurz erklärt"), h("p", null, d.text), d.site && h("a.more", { href: "https://" + d.site, target: "_blank", rel: "noopener noreferrer", style: "display:inline-block;margin-top:8px" }, d.site)),
     h("section.card", null, h("h2", null, "Kennzahlen"), h("dl.stats", null, stat(d.today ? "Heute" : `Am ${when(d.day_ts)}`, pct(d.day), tone(d.day)), stat("1 Monat", pct(d.month), tone(d.month)), stat("1 Jahr", pct(d.year), tone(d.year)), stat("Schwankung im Jahr", d.vol == null ? "–" : N0.format(d.vol * 100) + " %"), stat("Jahreshoch", eur(d.high)), stat("Jahrestief", eur(d.low)))),
+    d.firm && foldCard(h("section", null, h("h2", null, "Firmenzahlen"), h("p.dim.small", { style: "margin-bottom:10px" }, `Jahresbericht zum ${when(d.firm.day)}, verglichen mit dem Kurs vom letzten Handelstag`), firmStats(d.firm, stat)), false, "firm"),
     d.idea && foldCard(h("section", null, h("h2", null, "Was die Top 10 hier tun"), ideaBody(d.idea)), false, "idea"),
     news,
     h("section.card", null, h("h2", null, "Diese Bots halten ihn"), d.holders.length ? [h("p.small.dim", null, `${d.holders.length} Bots mit ${eur(state.budget, 0)} Startbudget`), d.holders.slice(0, 8).map((x) => h("a.line", { href: botLink(x.vid) }, h("div.grow", null, h("div.cut", null, x.name, " ", tag(x)), h("div.small.dim", null, `Platz ${x.rank}, ${N0.format(x.weight * 100)} % seines Geldes`)), h("b." + tone(x.ret), null, pct(x.ret))))] : h("p.dim", null, `Gerade hält kein Bot mit ${eur(state.budget, 0)} Startbudget diesen Wert.`)))];
@@ -931,7 +976,7 @@ let status = {}, touched = 0;
    Der Verlauf wird nur mit pushState und replaceState geschrieben. location.replace taugt dafür nicht: Safari lässt dabei den alten history.state stehen. */
 history.scrollRestoration = "manual";
 const PARENT = { bot: "charts", wert: "markt" }; // Unterseite und ihr Reiter, falls man direkt auf ihr startet
-const PAGES = { "": pageHome, ideen: pageIdeas, charts: pageCharts, bot: pageBot, markt: pageMarket, wert: pageWert, settings: pageSettings };
+const PAGES = { "": pageHome, ideen: pageIdeas, labs: pageLabs, charts: pageCharts, bot: pageBot, markt: pageMarket, wert: pageWert, settings: pageSettings };
 const views = new Map();
 let view = null, going = 0; // going: Zeitgeber, solange ein Schritt zurück aussteht
 /** Beim Verlassen einer Ansicht bricht ihr Aufbau hier ab, damit er die neue nicht verändert */
@@ -944,7 +989,7 @@ const basis = () => [state.budget, state.lev, document.documentElement.dataset.d
 const touching = () => Date.now() - touched < 5000; // Bei einer Wischgeste vom Rand meldet iOS das Loslassen nicht immer
 
 function makeView(i, hash, from) {
-  const at = parse(hash), tab = at.page in PARENT ? from ?? PARENT[at.page] : at.page === "ideen" ? "" : at.page;
+  const at = parse(hash), tab = at.page in PARENT ? from ?? PARENT[at.page] : Object.values(HOME).includes(at.page) ? "" : at.page;
   const v = { ...at, i, tab, el: h("div.view", null, h("div.skeleton", { "aria-label": "Lädt" }, h("i"), h("i"), h("i"))), y: 0, at: 0, turn: 0, loading: false };
   v.title = at.page === "bot" ? "Bot" : at.page === "wert" ? "Aktie" : NAV.find((x) => x[0] === tab)[2];
   views.set(i, v);
@@ -955,7 +1000,7 @@ function frame(v) {
   document.querySelectorAll("#nav a").forEach((a) => { const on = a.dataset.page === v.tab; a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
   $("#title").textContent = v.title;
   $("#back").hidden = !(v.page in PARENT);
-  $("#slot").replaceChildren(...(v.slot || (["", "ideen", "charts"].includes(v.page) ? [levToggle()] : [])));
+  $("#slot").replaceChildren(...(v.slot || (["", "ideen", "labs", "charts"].includes(v.page) ? [levToggle()] : [])));
 }
 function show(v) {
   if (view) Object.assign(view, { y: scrollY, filters: filters(), turn: view.turn + 1, loading: false,

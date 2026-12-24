@@ -30,6 +30,8 @@ Auf dem iPhone die Adresse in Safari öffnen und über Teilen zum Home-Bildschir
 - **Kombinierte Bots:** „Kombi“ teilt das Geld fest auf mehrere Strategien auf, „Sweetspot Top n“ kopiert die Bots mit dem besten Verhältnis von Gewinn zu Rückgang.
 - **Ideen:** Die Übersicht zeigt, worauf die Top 10 setzen, mit Gründen, Verkaufsregeln und einer Rückschau über alle Wochen, jeweils nur mit dem Wissen von damals. Der Stop nach Schwankung ist die einzige Angabe, die keine Regel der Bots ist (`simbroker/ideas.py`).
 - **Erklärungen:** Jeder Bot hat einen Artikel mit seinen Regeln und zwei Beispielen aus seinen eigenen Trades (`simbroker/explain.py`).
+- **Labs:** Ordnet jeder Methode die Forschung dazu zu, mit Link und dem Ergebnis der Bots hier (`simbroker/labs.py`). Die Einstellungen der Labs-Bots stammen aus den Studien und wurden nicht nach dem besten Ergebnis ausgesucht.
+- **Firmenzahlen:** Jahresabschlüsse von Yahoo, einmal je Woche nachgesehen. Ein Bot darf sie erst 120 Tage nach dem Stichtag kennen, auch rückwirkend. Yahoo nennt den heutigen Stand der Abschlüsse, spätere Korrekturen stecken also darin.
 - **Logos und Nachrichten:** Der Server holt Logos beim Icon-Dienst von Google und speichert sie. Nachrichten kommen über Yahoo, nur von Redaktionen wie dpa-AFX, Reuters und Handelsblatt (`simbroker/about.py`).
 - **Live:** Die gestrichelte Linie im Verlauf trennt Rückrechnung und Live-Betrieb.
 

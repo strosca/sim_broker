@@ -59,7 +59,7 @@ GROUPS = {
         ("TL0.DE", "Tesla", "stock", 8), ("1YD.DE", "Broadcom", "stock", 9),
         ("BRYN.DE", "Berkshire Hathaway B", "stock", 8), ("LLY.DE", "Eli Lilly", "stock", 10),
         ("CMC.DE", "JPMorgan Chase", "stock", 10), ("3V64.DE", "Visa", "stock", 10),
-        ("M4I.DE", "Mastercard", "stock", 10), ("XONA.DE", "ExxonMobil", "stock", 10),
+        ("M4I.DE", "Mastercard", "stock", 10), ("7DZ.DE", "ExxonMobil", "stock", 10),
         ("UNH.DE", "UnitedHealth", "stock", 11), ("JNJ.DE", "Johnson & Johnson", "stock", 10),
         ("PRG.DE", "Procter & Gamble", "stock", 10), ("WMT.DE", "Walmart", "stock", 10),
         ("CTO.DE", "Costco", "stock", 11), ("HDI.DE", "Home Depot", "stock", 11), ("ORC.DE", "Oracle", "stock", 10),
@@ -70,17 +70,17 @@ GROUPS = {
         ("ADB.DE", "Adobe", "stock", 10), ("CIS.DE", "Cisco", "stock", 11), ("INL.DE", "Intel", "stock", 9),
         ("QCI.DE", "Qualcomm", "stock", 11), ("TII.DE", "Texas Instruments", "stock", 12),
         ("IBM.DE", "IBM", "stock", 11), ("MTE.DE", "Micron", "stock", 10),
-        ("AP2.DE", "Applied Materials", "stock", 11), ("LAR.DE", "Lam Research", "stock", 12),
+        ("AP2.DE", "Applied Materials", "stock", 11), ("LAR0.DE", "Lam Research", "stock", 12),
         ("KLA.DE", "KLA", "stock", 14), ("ITU.DE", "Intuit", "stock", 14), ("4S0.DE", "ServiceNow", "stock", 13),
         ("UT8.DE", "Uber", "stock", 11), ("6Z1.DE", "Airbnb", "stock", 12), ("2PP.DE", "PayPal", "stock", 10),
         ("5AP.DE", "Palo Alto Networks", "stock", 12), ("45C.DE", "CrowdStrike", "stock", 12),
         ("1QZ.DE", "Coinbase", "stock", 12), ("MIGA.DE", "MicroStrategy", "stock", 12),
-        ("6RV.DE", "AppLovin", "stock", 14), ("O9T.DE", "Arm", "stock", 12), ("MDO.DE", "McDonald's", "stock", 10),
+        ("6RV.DE", "AppLovin", "stock", 14), ("O9T.F", "Arm", "stock", 25), ("MDO.DE", "McDonald's", "stock", 10),
         ("NKE.DE", "Nike", "stock", 10), ("WDP.DE", "Disney", "stock", 10), ("SRB.DE", "Starbucks", "stock", 12),
         ("PCE1.DE", "Booking", "stock", 13), ("BCO.DE", "Boeing", "stock", 10),
         ("CAT1.DE", "Caterpillar", "stock", 12), ("GCP.DE", "GE Aerospace", "stock", 13),
         ("Y5C.DE", "GE Vernova", "stock", 14), ("LOM.DE", "Lockheed Martin", "stock", 12),
-        ("5UR.DE", "RTX", "stock", 13), ("DCO.DE", "Deere", "stock", 13), ("ALD.DE", "Honeywell", "stock", 13),
+        ("5UR.DE", "RTX", "stock", 13), ("DCO.DE", "Deere", "stock", 13), ("ALD0.DE", "Honeywell", "stock", 13),
         ("UPAB.DE", "UPS", "stock", 13), ("GOS.DE", "Goldman Sachs", "stock", 12),
         ("DWD.DE", "Morgan Stanley", "stock", 13), ("NWT.DE", "Wells Fargo", "stock", 13),
         ("TRVC.DE", "Citigroup", "stock", 13), ("AEC1.DE", "American Express", "stock", 13),
@@ -179,5 +179,5 @@ REGION = {entry[0]: name for name, group in GROUPS.items() for entry in group}
 BENCHMARK = "EUNL.DE"
 # Vergleichskorb: wenige große Werte, damit ihn auch 1.000 Euro abbilden können
 BASKET = ["SAP.DE", "SIE.DE", "ALV.DE", "DTE.DE", "AIR.DE", "ASME.DE", "MC.PA", "TTE.PA", "SAN.PA", "ITX.MC",
-          "APC.DE", "MSF.DE", "NVD.DE", "AMZ.DE", "ABEA.DE", "BRYN.DE", "LLY.DE", "CMC.DE", "XONA.DE", "PRG.DE"]
+          "APC.DE", "MSF.DE", "NVD.DE", "AMZ.DE", "ABEA.DE", "BRYN.DE", "LLY.DE", "CMC.DE", "7DZ.DE", "PRG.DE"]
 BUDGETS = [1000, 2000, 3000, 5000, 7500, 10000, 15000, 20000, 30000, 50000]

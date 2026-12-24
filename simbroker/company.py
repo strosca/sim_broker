@@ -120,7 +120,7 @@ LLY.DE|lilly.com|US-Pharmakonzern, führend mit Abnehm- und Diabetesmitteln wie 
 CMC.DE|jpmorganchase.com|Größte Bank der USA mit Filialgeschäft, Investmentbank und Vermögensverwaltung.
 3V64.DE|visa.com|Größtes Kartennetz der Welt. Verdient an jeder Zahlung mit, vergibt aber selbst keine Kredite.
 M4I.DE|mastercard.com|Zweitgrößtes Kartennetz der Welt mit demselben Geschäftsmodell wie Visa.
-XONA.DE|exxonmobil.com|Größter Öl- und Gaskonzern der USA.
+7DZ.DE|exxonmobil.com|Größter Öl- und Gaskonzern der USA.
 UNH.DE|unitedhealthgroup.com|Größter Krankenversicherer der USA, dazu Arztpraxen und Apothekendienste unter dem Namen Optum.
 JNJ.DE|jnj.com|Medikamente und Medizintechnik. Die Konsumsparte mit Marken wie Listerine ist als Kenvue abgespalten.
 PRG.DE|pg.com|Konsumgüter mit Marken wie Pampers, Gillette, Ariel und Oral-B.
@@ -146,7 +146,7 @@ TII.DE|ti.com|Analoge Chips für Industrie und Autos, die meist über viele Jahr
 IBM.DE|ibm.com|Software, Beratung und Großrechner für Unternehmen. Zum Konzern gehört Red Hat.
 MTE.DE|micron.com|Einer der drei großen Hersteller von Speicherchips. Das Geschäft läuft in starken Auf- und Abschwüngen.
 AP2.DE|appliedmaterials.com|Maschinen für die Chipherstellung, vor allem zum Beschichten und Bearbeiten der Scheiben.
-LAR.DE|lamresearch.com|Maschinen zum Ätzen und Beschichten von Chips, besonders wichtig für Speicherhersteller.
+LAR0.DE|lamresearch.com|Maschinen zum Ätzen und Beschichten von Chips, besonders wichtig für Speicherhersteller.
 KLA.DE|kla.com|Mess- und Prüfgeräte, die Fehler bei der Chipherstellung finden.
 ITU.DE|intuit.com|Software für Steuern und Buchhaltung, in den USA mit TurboTax und QuickBooks Marktführer.
 4S0.DE|servicenow.com|Cloudsoftware, mit der große Firmen interne Abläufe und IT-Anfragen steuern.
@@ -158,7 +158,7 @@ UT8.DE|uber.com|Vermittelt Fahrten, Essenslieferungen und Fracht in vielen Länd
 1QZ.DE|coinbase.com|Größte Kryptobörse der USA. Der Kurs hängt stark an Bitcoin und dem Handelsvolumen.
 MIGA.DE|strategy.com|Softwarefirma, die heute vor allem Bitcoin hält. Die Aktie bewegt sich meist stärker als Bitcoin selbst.
 6RV.DE|applovin.com|Software, die Werbung in Apps ausspielt und optimiert.
-O9T.DE|arm.com|Entwirft die Prozessorarchitektur, die in fast jedem Smartphone steckt, und lizenziert sie.
+O9T.F|arm.com|Entwirft die Prozessorarchitektur, die in fast jedem Smartphone steckt, und lizenziert sie.
 MDO.DE|mcdonalds.com|Größte Schnellrestaurantkette nach Umsatz. Verdient viel an Miete und Gebühren der Franchisenehmer.
 NKE.DE|nike.com|Größter Sportartikelhersteller der Welt.
 WDP.DE|thewaltdisneycompany.com|Filme, Disney+, der Sportsender ESPN sowie Freizeitparks und Kreuzfahrten.
@@ -171,7 +171,7 @@ Y5C.DE|gevernova.com|Gasturbinen, Stromnetztechnik und Windräder. Wurde 2024 vo
 LOM.DE|lockheedmartin.com|Größter Rüstungskonzern der Welt, bekannt für den Kampfjet F-35.
 5UR.DE|rtx.com|Triebwerke von Pratt & Whitney, Flugzeugtechnik von Collins und Raketen von Raytheon.
 DCO.DE|deere.com|Weltgrößter Hersteller von Landmaschinen, bekannt unter John Deere.
-ALD.DE|honeywell.com|Industriekonzern mit Automatisierung, Gebäudetechnik und Luftfahrt, der sich in einzelne Firmen aufteilt.
+ALD0.DE|honeywell.com|Industriekonzern mit Automatisierung, Gebäudetechnik und Luftfahrt, der sich in einzelne Firmen aufteilt.
 UPAB.DE|ups.com|Einer der größten Paketdienste der Welt.
 GOS.DE|goldmansachs.com|Investmentbank mit Handel, Beratung bei Übernahmen und Vermögensverwaltung.
 DWD.DE|morganstanley.com|Investmentbank mit besonders großer Vermögensverwaltung.
