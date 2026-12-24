@@ -115,8 +115,8 @@ GROUPS = {
         ("4GLD.DE", "Xetra-Gold", "safe", 4), ("EUNH.DE", "Euro-Staatsanleihen ETF", "safe", 4),
         ("IS04.DE", "Lange US-Anleihen ETF", "safe", 5), ("XEON.DE", "Euro-Geldmarkt ETF", "safe", 1),
     ],
-    # Eigene Art: Nur Bots mit der Auswahl "breit" kaufen diese Werte. In der Auswahl der übrigen ETF-Bots
-    # senkten die vielen schwankungsreichen Einzelthemen in beiden Testjahren den Gewinn und vergrößerten den Rückgang.
+    # Eigene Art: Nur Bots mit der Auswahl "breit" kaufen diese Werte. In der Auswahl der übrigen Bots vergrößerten
+    # die vielen schwankungsreichen Einzelthemen in beiden Testjahren den Rückgang, ohne verlässlich mehr Gewinn.
     "Weitere ETFs": [
         ("XDEW.DE", "S&P 500 Gleichgewichtet ETF", "more", 4),
         ("SXRU.DE", "Dow Jones ETF", "more", 5),
