@@ -17,6 +17,7 @@ from simbroker.company import ABOUT
 from simbroker.engine import Book, Exchange
 from simbroker.market import Market, Refused, Unusable, Yahoo, at, day_of, parse_chart
 from simbroker.service import Service
+from simbroker.store import Store
 from simbroker.strategies import Signal, Variant
 from simbroker.universe import BUDGETS, GROUPS
 from simbroker.web import serve
@@ -103,7 +104,9 @@ class AboutTest(unittest.TestCase):
         self.assertEqual(relevant([item("Deutsche Telekom wächst")], "Deutsche Bank", NOW), [])
 
     def test_only_pictures_count_as_logo(self):
-        self.assertEqual(picture(b"\x89PNG\r\n"), "image/png")
+        png = lambda width: b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + width.to_bytes(4, "big") * 2
+        self.assertEqual(picture(png(128)), "image/png")
+        self.assertIsNone(picture(png(16)), "zu unscharf")
         self.assertIsNone(picture(b"<html>"))
 
 
@@ -170,6 +173,27 @@ class Base(unittest.TestCase):
     def tearDownClass(cls):
         time.time = cls.real_time
         cls.tmp.cleanup()
+
+
+class LogoTest(unittest.TestCase):
+    def test_logo_is_kept_and_retried(self):
+        answers, asked, now = [OSError("kein Netz"), b"\xff\xd8\xffBild"], [], [NOW]
+
+        def fetch(url):
+            asked.append(url)
+            x = answers.pop(0)
+            if isinstance(x, Exception):
+                raise x
+            return x
+        with tempfile.TemporaryDirectory() as d, mock.patch("time.time", lambda: now[0]):
+            a = About(Store(d + "/x.db"), fetch)
+            self.assertIsNone(a.logo("SAP.DE"))
+            self.assertIsNone(a.logo("SAP.DE"))
+            self.assertEqual(len(asked), 1)
+            now[0] += 3700
+            self.assertEqual(a.logo("SAP.DE")[1], "image/jpeg")
+            self.assertEqual(a.logo("SAP.DE")[1], "image/jpeg")
+            self.assertEqual(len(asked), 2)
 
 
 class LiveTest(Base):
