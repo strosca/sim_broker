@@ -84,6 +84,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503, {"error": s.status["text"]})
         if what == "settings":
             return self.reply(200, self.settings())
+        if what == "logo":  # ohne Sperre, denn beides wartet auf das Internet
+            found = s.about.logo(a["sym"])
+            return self.reply(200, *found, "max-age=604800") if found else self.reply(404, {"error": "Kein Logo"})
+        if what == "news":
+            name = s.names()[a["sym"]]
+            return self.reply(200, s.about.news(a["sym"], name))
         with s.lock:
             if s.m is None:
                 return self.reply(503, {"error": s.status["text"]})
@@ -91,12 +97,13 @@ class Handler(BaseHTTPRequestHandler):
             lev = a.get("lev", "1") == "1"
             period = a.get("period", "all")
             metric = a.get("metric", "ret")
-            if budget not in BUDGETS or period not in PERIODS or metric not in ("ret", "sharpe", "adjusted"):
+            if budget not in BUDGETS or period not in PERIODS or metric not in ("ret", "sharpe", "adjusted", "sweet"):
                 raise ValueError("Ungültiger Filter")
             if what == "overview":
                 out = s.overview(budget, lev)
             elif what == "ranking":
-                out = s.ranking(budget, period, metric, lev, a.get("cat") or None, 5 if a.get("cmp") == "5" else 1)
+                out = s.ranking(budget, period, metric, lev, a.get("cat") or None, 5 if a.get("cmp") == "5" else 1,
+                                int(a.get("risk", 7)), a.get("beat") == "1")
             elif what == "matrix":
                 out = s.matrix(lev, period, metric)
             elif what == "bot":
@@ -105,6 +112,10 @@ class Handler(BaseHTTPRequestHandler):
                 out = s.trades(a["vid"], budget, max(0, int(a.get("offset", 0))), start=int(a.get("from", 0)), end=int(a["to"]) if a.get("to") else None)
             elif what == "period":
                 out = s.period(a["vid"], budget, int(a.get("from", 0)), int(a["to"]) if a.get("to") else None)
+            elif what == "article":
+                out = s.article(a["vid"], budget)
+            elif what == "company":
+                out = s.company(a["sym"], budget, lev)
             elif what == "markets":
                 out = s.markets()
             else:
@@ -155,6 +166,8 @@ class Handler(BaseHTTPRequestHandler):
             out["vid"] = s.add_variant(str(d["family"]), dict(d["params"]), int(d.get("lev", 1)))
         elif what == "variant-delete":
             s.drop_variant(str(d["vid"]))
+        elif what == "favorite":
+            s.favorite(str(d["vid"]), bool(d["on"]))
         elif what in ("pause", "reset"):
             if s.m is None:
                 return self.reply(503, {"error": s.status["text"]})

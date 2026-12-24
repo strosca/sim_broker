@@ -363,6 +363,34 @@ def h_dip(m, p):
                   notes("Stunden-RSI {:.0f}", r[-1]))
 
 
+# Mischungen nach Bauart gewählt, nicht nach Ergebnis: die Teile sollen verschieden ticken
+BLENDS = {
+    "ruhe": ("Momentum und Ruhe", [("Momentum", "momentum", dict(tage=126, pause=0, top=5, takt=21, pool="aktien", risiko=0)),
+                                   ("Ruhige Werte", "lowvol", dict(tage=126, top=8, pool="alle"))]),
+    "wechsel": ("Trend und Rücksetzer", [("Trendfolge", "trend", dict(kurz=50, lang=200, top=5, pool="alle")),
+                                         ("RSI-Rücksetzer", "rsi", dict(rsi=14, kauf=35, verkauf=55, filter=200, top=3, pool="aktien"))]),
+    "schutz": ("Aktien mit Absicherung", [("Faktor-Mix", "factors", dict(w_momentum=1, w_trend=1, w_ruhe=3, w_dip=0, top=5, takt=21, pool="aktien")),
+                                          ("Dual Momentum", "dual", dict(tage=126, top=2, takt=21))]),
+    "alle": ("Vier Richtungen", [("Momentum", "momentum", dict(tage=126, pause=0, top=5, takt=21, pool="aktien", risiko=0)),
+                                 ("Trendfolge", "trend", dict(kurz=20, lang=100, top=3, pool="etf")),
+                                 ("Ruhige Werte", "lowvol", dict(tage=126, top=8, pool="alle")),
+                                 ("Dual Momentum", "dual", dict(tage=252, top=1, takt=21))]),
+}
+
+
+def blend(m, p):
+    """Teilt das Geld gleichmäßig auf mehrere Strategien auf."""
+    sig = []
+    for _, family, params in BLENDS[p["mix"]][1]:
+        key = (family, tuple(params.items()))
+        if key not in m.cache:
+            m.cache[key] = FAMILIES[family]["fn"](m, params)
+        sig.append(m.cache[key])
+    W = sum(s.W for s in sig) / len(sig)
+    return Signal(W, np.any([s.dec for s in sig], axis=0), np.max([s.power for s in sig], axis=0),
+                  notes("{:.0f} % Gewicht in der Mischung", W[-1] * 100))
+
+
 POOL = ("Auswahl", "alle|aktien|etf")
 TOP = ("Positionen", (1, 15, 1))
 TAKT = ("Takt", "1|5|21")
@@ -424,7 +452,14 @@ FAMILIES = {
     "follow": dict(name="Folge den Besten", cat="Meta", tf="d", fn=None, label="Folge Top {anzahl} · {tage}T",
                    desc="Kopiert jede Woche die Bots, die zuletzt am besten liefen. Zeigt, ob sich Nachmachen lohnt.",
                    params=dict(tage=("Bestenliste über Tage", (10, 252, 1)), anzahl=("Anzahl Bots", (1, 15, 1)))),
+    "sweet": dict(name="Folge dem Sweetspot", cat="Meta", tf="d", fn=None, label="Sweetspot Top {anzahl} · {tage}T",
+                  desc="Kopiert jede Woche die Bots mit dem meisten Gewinn je Rückschlag.",
+                  params=dict(tage=("Vergleich über Tage", (20, 252, 1)), anzahl=("Anzahl Bots", (1, 15, 1)))),
+    "blend": dict(name="Kombination", cat="Meta", tf="d", fn=blend, label="Kombi {mixname}",
+                  desc="Verteilt das Geld auf mehrere Strategien, die verschieden ticken.",
+                  params=dict(mix=("Mischung", "|".join(BLENDS)))),
 }
+COPIES = ("follow", "sweet")  # bilden andere Bots nach
 
 CASTS = {"takt": int, "risiko": int}
 
@@ -467,7 +502,7 @@ class Variant:
         self.vid = "-".join([family, *(str(v) for v in self.p.values())]) + (f"-x{lev}" if lev > 1 else "")
 
     def title(self, names):
-        extra = dict(self.p, wertname="Aktienkorb" if self.p.get("wert") == "KORB" else names.get(self.p.get("wert"), self.p.get("wert")),
+        extra = dict(self.p, mixname=BLENDS.get(self.p.get("mix"), ("",))[0], wertname="Aktienkorb" if self.p.get("wert") == "KORB" else names.get(self.p.get("wert"), self.p.get("wert")),
                      pooltxt={"aktien": " Aktien", "etf": " ETFs"}.get(self.p.get("pool"), ""),
                      risikotxt=" · risikogewichtet" if self.p.get("risiko") else "")
         t = self.f["label"].format(**extra)
@@ -518,11 +553,25 @@ def defaults():
         out += V("hrsi", (1, 2) if n == 7 else (1,), rsi=n, kauf=b, verkauf=s, top=k, pool=pool)
     for n, k in [(21, 1), (63, 1), (63, 3), (63, 10), (126, 5)]:
         out += V("follow", (1, 2) if (n, k) == (63, 3) else (1,), tage=n, anzahl=k)
+    for n, k in [(63, 3), (126, 5)]:
+        out += V("sweet", tage=n, anzahl=k)
+    for x in BLENDS:
+        out += V("blend", (1, 2) if x in ("ruhe", "alle") else (1,), mix=x)
     return out
 
 
-def follow(m, p, base):
-    """Kopiert die nach nachlaufender Rendite besten Bots. base: Liste von Tagesgewichten [D, N]."""
+def _per_setback(eq, n, days):
+    """Rendite der letzten n Tage geteilt durch den größten Rückgang darin, an den Tagen aus days."""
+    out = np.full(eq.shape, -np.inf)
+    for t in days[days >= n]:
+        x = eq[:, t - n:t + 1]
+        dd = 1 - np.exp((x - np.maximum.accumulate(x, axis=1)).min(1))
+        out[:, t] = np.expm1(x[:, -1] - x[:, 0]) / np.maximum(dd, 0.01)
+    return out
+
+
+def follow(m, p, base, by_setback=False):
+    """Kopiert die nach nachlaufender Rendite besten Bots, wahlweise gemessen an ihren Rückschlägen. base: Liste von Tagesgewichten [D, N]."""
     B = np.stack(base)  # [Bots, Tage, Werte]
     key = "follow_returns"
     if key not in m.cache:
@@ -535,28 +584,31 @@ def follow(m, p, base):
     eq = m.cache[key]
     n, k = p["tage"], p["anzahl"]
     trail = np.full(eq.shape, -np.inf)
-    trail[:, n:] = eq[:, n:] - eq[:, :-n]
+    dec = every(m, 5)
+    if by_setback:
+        trail = _per_setback(eq, n, np.flatnonzero(dec))
+    else:
+        trail[:, n:] = eq[:, n:] - eq[:, :-n]
     order = np.argsort(-trail, axis=0, kind="stable")[:k]
     D = np.arange(B.shape[1])
     good = np.take_along_axis(trail, order, 0) > 0
     W = sum(B[order[i], D] * good[i][:, None] for i in range(len(order))) / k
-    dec = every(m, 5)
     return Signal(fill(W, dec), dec, scale100(W[-1] * 100 * 2), notes("{:.0f} % Gewicht bei den Besten", W[-1] * 100))
 
 
 def compute(m, variants, progress=lambda i, n: None):
     """Signale aller Varianten; Hebelversionen teilen sich das Signal ihrer Grundversion."""
     out, daily = {}, None
-    todo = sorted(variants, key=lambda v: v.family == "follow")
+    todo = sorted(variants, key=lambda v: v.family in COPIES)
     with np.errstate(all="ignore"):
         for i, v in enumerate(todo):
             progress(i, len(todo))
             key = (v.family, tuple(v.p.items()))
             if key not in m.cache:
-                if v.family == "follow":
+                if v.family in COPIES:
                     if daily is None:
                         daily = follow_base(m)
-                    m.cache[key] = follow(m, v.p, daily)
+                    m.cache[key] = follow(m, v.p, daily, v.family == "sweet")
                 else:
                     m.cache[key] = v.f["fn"](m, v.p)
             out[v.vid] = m.cache[key]
