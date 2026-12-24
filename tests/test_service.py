@@ -270,6 +270,17 @@ class WidenTest(Base):
             s.cycle(self.now, False)
         has = lambda: any(v.family == "zahlen" for v in s.vs)
         self.assertFalse(has())
+        real, seen = self.y.reports, []
+
+        def half(sym):
+            seen.append(sym)
+            if len(seen) > 3:
+                raise Refused("zu viele Abrufe")
+            return real(sym)
+        with mock.patch.object(self.y, "reports", half):  # abgebrochen: Bots warten, statt mit halben Zahlen zu rechnen
+            s.cycle(self.now, False)
+        self.assertFalse(has())
+        self.assertEqual(s.labs(10000)["loaded"], 3)
         s.cycle(self.now, False)
         self.assertTrue(has())
         vid = next(v.vid for v in s.vs if v.family == "zahlen")
