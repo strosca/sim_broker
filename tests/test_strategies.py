@@ -1,11 +1,13 @@
 """Kein Signal darf Kurse aus der Zukunft kennen."""
 import unittest
 import zlib
+from unittest import mock
 
 import numpy as np
 
+from simbroker import ideas
 from simbroker.market import Market, at
-from simbroker.strategies import compute, defaults
+from simbroker.strategies import compute, defaults, every
 from simbroker.universe import UNIVERSE
 
 
@@ -52,6 +54,80 @@ class Causality(unittest.TestCase):
     def test_ids_are_unique(self):
         ids = [v.vid for v in defaults()]
         self.assertEqual(len(ids), len(set(ids)))
+
+
+def extended(m, j, px, daily):
+    """Dieselbe Welt, eine Kerze weiter: Wert j schließt bei px, alle anderen bleiben stehen."""
+    c = m.C[-1:].copy()
+    c[0, j] = px
+    add = lambda a, x: np.vstack([a, x])
+    day, ts = int(m.days[-1]) + 1, int(m.ts[-1])
+    while (day - 1) % 7 > 4:
+        day += 1
+    d = (np.append(m.days, day), add(m.dH, c), add(m.dL, c), add(m.dC, c)) if daily else (m.days, m.dH, m.dL, m.dC)
+    return Market(m.syms, m.kinds, np.append(m.ts, at(day, 9) if daily else ts + 3600), add(m.O, m.C[-1:]), add(m.H, c), add(m.L, c), add(m.C, c), *d)
+
+
+class ExitTest(unittest.TestCase):
+    def test_named_price_is_where_the_bot_really_sells(self):
+        m, seen = world(), set()
+        vs = [v for v in defaults() if v.lev == 1 and v.family in ("breakout", "hbreak", "trend", "hema", "bollinger", "rsi", "hrsi", "high52")]
+        sig = compute(m, vs)
+        always = lambda m, n: np.ones(len(m.days), bool) if n else every(m, n)
+        for v in vs:
+            for j in np.flatnonzero(sig[v.vid].W[-1] > 0)[:2]:
+                e = ideas.exit_rule(v, ideas.column(m, j))
+                if e["px"] is None:
+                    continue
+                with self.subTest(v.vid, sym=m.syms[j]), mock.patch("simbroker.strategies.every", always):
+                    held = [compute(extended(m, j, e["px"] * k, v.tf == "d"), [v])[v.vid].W[-1, j] > 0 for k in (0.999, 1.001)]
+                    if v.family == "high52":  # darüber kann er noch wegen besserer Werte aussteigen
+                        self.assertFalse(held[0])
+                    else:
+                        self.assertEqual(held, [False, True] if e["kind"] == "stop" else [True, False])
+                    seen.add(v.family)
+        self.assertGreaterEqual(len(seen), 6, seen)
+
+    def test_every_strategy_says_when_it_sells(self):
+        m = world()
+        for v in defaults():
+            e = ideas.exit_rule(v, ideas.column(m, 5))
+            self.assertTrue(e["text"], v.vid)
+
+
+class RecordTest(unittest.TestCase):
+    def setUp(self):
+        self.m = world()
+        self.days = self.m.days[-240:]
+        rng = np.random.default_rng(3)
+        self.E = np.cumsum(rng.normal(0, 1, (14, 240)), 1) + 1000
+        self.H = rng.random((14, 240, len(self.m.syms))) < 0.3
+
+    def run_(self, m, E, H):
+        return ideas.record(m, self.days, E, H, ["a", "b", "c", "d"] * 3 + ["a", "b"], [False] * 14, m.col["EUNL.DE"])
+
+    def test_last_weeks_without_outcome_do_not_count(self):
+        a = self.run_(self.m, self.E, self.H)
+        E, H = self.E.copy(), self.H.copy()
+        E[:, -ideas.AHEAD:] = 0  # was die Bots zuletzt taten, kann noch kein Ergebnis haben
+        H[:, -ideas.AHEAD:] = True
+        self.assertEqual(a, self.run_(self.m, E, H))
+        self.assertGreaterEqual(a["some"]["weeks"], 8)
+
+    def test_result_is_measured_from_the_next_day(self):
+        m = self.m
+        H = np.zeros_like(self.H)
+        H[:, :, 5] = True
+        r = self.run_(m, self.E, H)["broad"]
+        row = np.searchsorted(m.days, self.days)
+        want = [m.dC[row[t] + 1 + ideas.AHEAD, 5] / m.dC[row[t] + 1, 5] - 1 for t in range(42, 240, 5) if row[t] + 1 + ideas.AHEAD < len(m.dC)]
+        self.assertAlmostEqual(r["mean"], np.mean(want))
+        self.assertEqual(r["weeks"], len(want))
+
+    def test_holdings_follow_the_trades(self):
+        d = self.days
+        H = ideas.holdings(self.m, [(d[2], 0, 3.0), (d[5], 0, -1.0), (d[7], 0, -2.0)], d)
+        np.testing.assert_array_equal(np.flatnonzero(H[:, 0]), [2, 3, 4, 5, 6])
 
 
 if __name__ == "__main__":

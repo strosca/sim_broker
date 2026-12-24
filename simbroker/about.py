@@ -61,6 +61,9 @@ class About:
     def __init__(self, store, fetch=get):
         self.s, self.fetch = store, fetch
         self.gate = threading.Semaphore(3)
+        if store.get("icons") != repr(sorted(ICONS.items())):  # nach neuen Ersatzadressen die Fehlschläge gleich noch einmal versuchen
+            store.q("DELETE FROM logos WHERE kind=''")
+            store.set("icons", repr(sorted(ICONS.items())))
 
     def logo(self, sym):
         """(Bild, Typ) oder None. Einmal geladen, bleibt das Logo in der Datenbank."""

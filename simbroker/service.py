@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from . import push
-from . import explain, risk
+from . import explain, ideas, risk
 from .about import About
 from .company import ABOUT
 from .fine import SPAN, Grid
@@ -384,8 +384,19 @@ class Service:
         """Tag des neuesten Kurses; vormittags schon vor der ersten fertigen Kerze der neue Tag."""
         return max([int(self.m.bar_day[-1])] + [day_of(t) for _, t in list(self.feed.quotes.values())])
 
+    def traded(self):
+        """Je Wert der Tag seines letzten Kurses. An Feiertagen handeln manche Börsen und andere nicht."""
+        m = self.m
+        day = m.bar_day[len(m.ts) - 1 - np.argmax(m.valid[::-1], axis=0)].copy()
+        for s, (_, t) in list(self.feed.quotes.items()):
+            if s in m.col:
+                day[m.col[s]] = max(day[m.col[s]], day_of(t))
+        return day
+
     def prev_close(self):
-        return self.m.dC[-1] if self.today() > self.m.days[-1] else self.m.dC[-2]
+        """Je Wert der Schlusskurs vor seinem letzten Handelstag."""
+        m = self.m
+        return m.dC[np.maximum(np.searchsorted(m.days, self.traded()) - 1, 0), np.arange(len(m.syms))]
 
     def grid(self, b):
         """Tagesendwerte [Variante, Tag] samt ihrer Kerzenindizes; der letzte Tag ist heute."""
@@ -787,6 +798,101 @@ class Service:
                 "recent": [dict(vid=v, bot=titles[v][0], rank=titles[v][1], ts=t, sym=s, name=names.get(s, s), side=sd, value=num(a), pnl=num(p)) for v, t, s, sd, a, p in recent],
                 "beat": sum(x["ret"] > bench["ret"] for x in bots) if bench else None, "count": len(bots), "total": len(self.vs) * B}
 
+    def ideas(self, budget, lev=True):
+        """Worauf die zehn besten Bots setzen, mit Gründen, Ausstieg und bisheriger Trefferquote."""
+        b, m, names = BUDGETS.index(budget), self.m, self.names()
+        top = self.ranking(budget, lev=lev)[:10]
+        idx = [self.index(x["vid"]) for x in top]
+        px, prev, day, bk = self.prices(), self.prev_close(), self.traded(), self.book
+        now = self.current()
+        vol = lambda j: num(np.nanstd(np.diff(np.log(m.dC[-253:, j]))) * np.sqrt(252))
+        bench = m.col.get(BENCHMARK)
+        out = []
+        todo = {i: plan(bk.pend[i, b], bk.qty[i, b], px, np.array(now[i, b]), self.vs[i].lev) for i in idx}
+        for j in np.flatnonzero((bk.qty[idx, b] > 0).any(0) | np.any([todo[i][2] for i in idx], axis=0)):
+            sym, one = m.syms[j], ideas.column(m, j)
+            hold = [(x, i) for x, i in zip(top, idx) if bk.qty[i, b, j] > 0]
+            fresh = [(x, i) for x, i in zip(top, idx) if todo[i][2][j] and not bk.qty[i, b, j] > 0]
+            who = hold + fresh
+            own = [self.vs[i] for _, i in who if self.vs[i].family not in ideas.META]
+            kinds = {v.cat for v in own}
+            entry = float(np.mean([bk.avg[i, b, j] for _, i in hold])) if hold else None
+            since = [t for t in (self.last_entry(self.vs[i].vid, b, sym) for _, i in hold) if t]
+            c = m.dC[:, j]
+            mean = float(np.nanmean(c[-200:])) if np.isfinite(c[-200:]).all() and len(c) >= 200 else None
+            x = {"sym": sym, "name": names.get(sym, sym), "px": num(px[j]), "day": num(px[j] / prev[j] - 1), "day_ts": at(int(day[j]), 12),
+                 "bots": len(hold), "own": len(own), "kinds": len(kinds), "weight": num(np.mean([bk.qty[i, b, j] * px[j] / max(now[i, b], 1) / self.vs[i].lev for _, i in hold])) if hold else 0,
+                 "entry": num(entry), "late": num(px[j] / entry - 1) if entry else None, "since": int(np.median(since)) if since else None,
+                 "trend": num(px[j] / mean - 1) if mean else None, "vol": vol(j), "bench_vol": vol(bench) if bench is not None else 0,
+                 "selling": sum(bool(todo[i][1][j]) for _, i in hold), "buying": len(fresh)}
+            x["back"] = "breit" if len(who) >= 4 and len(kinds) >= 3 else "mittel" if len(who) >= 2 and len(kinds) >= 2 else "schmal"
+            rules, reasons, x["leaving"] = {}, {}, 0
+            for row, i in who:
+                v = self.vs[i]
+                s, e = self.sig[v.vid], ideas.exit_rule(v, one, str(m.kinds[j]))
+                rivals = m.kinds == m.kinds[j] if v.family == "dual" else True  # Dual Momentum vergleicht nur Aktien-ETFs untereinander
+                place = int(((s.power > s.power[j]) & rivals).sum()) + 1 if e["top"] and s.power[j] > 0 else None
+                out_soon = bool(e["top"] and (place is None or place > e["top"]))
+                x["leaving"] += out_soon
+                bot = {"vid": v.vid, "name": row["name"], "rank": row["rank"], "place": place, "leaving": out_soon}
+                rules.setdefault((e["kind"], e["text"]), {**e, "px": num(e["px"]), "dist": num(e["px"] / px[j] - 1) if e["px"] else None, "bots": []})["bots"].append(bot)
+                if v.family not in ideas.META:
+                    q = reasons.setdefault(v.f["name"], {"kind": v.f["name"], "why": [], "bots": 0})
+                    q["bots"] += 1
+                    text = ideas.reason(v, s.note[j], place)
+                    if text not in q["why"]:
+                        q["why"].append(text)
+            order = {"stop": 0, "target": 1, "rule": 2}
+            x["exits"] = sorted(rules.values(), key=lambda e: (order[e["kind"]], abs(e["dist"] or 0)))
+            x["reasons"] = sorted(reasons.values(), key=lambda q: -q["bots"])
+            g = ideas.guard(one)
+            x["guard"] = {"px": num(g), "dist": num(g / px[j] - 1)} if g and g < px[j] else None
+            x["pro"], x["con"] = ideas.pros_cons(x)
+            out.append(x)
+        level = {"breit": 0, "mittel": 1, "schmal": 2}
+        out.sort(key=lambda x: (level[x["back"]], -x["bots"], -x["weight"]))
+        return {"ideas": out, "sold": self.sold(top, b, px), "record": self.idea_record(b, lev), "ahead": ideas.AHEAD,
+                "kinds": len({self.vs[i].cat for i in idx if self.vs[i].family not in ideas.META}), "copies": sum(self.vs[i].family in ideas.META for i in idx)}
+
+    def last_entry(self, vid, b, sym):
+        """Wann die jetzige Position eröffnet wurde: der erste Kauf nach dem letzten vollständigen Verkauf."""
+        q, start = 0.0, None
+        for t, side, n in self.store.q("SELECT ts, side, qty FROM trades WHERE vid=? AND b=? AND sym=? ORDER BY ts, id", (vid, b, sym)):
+            if side == "B" and q <= 1e-6:
+                start = t
+            q += n if side == "B" else -n
+        return start
+
+    def sold(self, top, b, px):
+        """Was die besten Bots in den letzten fünf Handelstagen ganz verkauft haben."""
+        m, names = self.m, self.names()
+        lo, found = at(int(m.days[-5:][0]), 0), {}
+        for x in top:
+            i = self.index(x["vid"])
+            for t, sym, p, pnl, q in self.store.q("SELECT ts, sym, px, pnl, qty FROM trades WHERE vid=? AND b=? AND side='S' AND ts>=? ORDER BY ts", (x["vid"], b, lo)):
+                if sym in m.col and not self.book.qty[i, b, m.col[sym]] > 0:
+                    e = found.setdefault(sym, {"sym": sym, "name": names.get(sym, sym), "vids": set(), "ts": 0, "px": 0, "pnl": 0.0, "now": num(px[m.col[sym]])})
+                    e["vids"].add(x["vid"])
+                    if t >= e["ts"]:
+                        e["ts"], e["px"] = t, num(p)
+                    e["ret"] = num(pnl / max(p * q - pnl, 1))
+        return [{**{k: v for k, v in e.items() if k not in ("vids", "pnl")}, "bots": len(e["vids"])} for e in sorted(found.values(), key=lambda e: (-len(e["vids"]), -e["ts"]))][:8]
+
+    def idea_record(self, b, lev):
+        """Rückschau über alle Wochen, einmal je neuer Kerze gerechnet."""
+        key = ("ideas", b, lev)
+        if key not in self.rank_cache:
+            m, days = self.m, np.array([day_of(int(t)) for t in self.ts[self.day_idx]])
+            use = np.flatnonzero(self.allowed(lev))
+            H = []
+            for i in use:
+                rows = self.store.q("SELECT ts, sym, side, qty FROM trades WHERE vid=? AND b=?", (self.vs[i].vid, b))
+                H.append(ideas.holdings(m, [(day_of(t), m.col[s], q if side == "B" else -q) for t, s, side, q in rows if s in m.col], days))
+            res = ideas.record(m, days, self.eq[use][:, b][:, self.day_idx], np.stack(H), [self.vs[i].cat for i in use],
+                               [self.vs[i].family in ideas.META for i in use], m.col[BENCHMARK]) if BENCHMARK in m.col else {}
+            self.rank_cache[key] = {k: {q: num(x) for q, x in v.items()} for k, v in res.items()}
+        return self.rank_cache[key]
+
     def favorite(self, vid, on):
         """Favoriten liegen auf dem Server, damit sie auf jedem Gerät gleich sind."""
         self.index(vid)
@@ -836,8 +942,9 @@ class Service:
                 for x in self.ranking(budget, lev=lev) for i in [self.index(x["vid"])] if self.book.qty[i, b, j] > 0]
         kinds = {"stock": "Aktie", "etf": "Aktien-ETF", "safe": "Sicherer Hafen"}
         return {"sym": sym, "name": self.names().get(sym, sym), "kind": kinds[str(m.kinds[j])], "text": ABOUT.get(sym, ("", ""))[1], "site": ABOUT.get(sym, ("", ""))[0] if m.kinds[j] == "stock" else "",
-                "px": num(px[j]), "day": num(px[j] / prev - 1), "month": back(21), "year": back(252), "vol": num(r.std() * np.sqrt(252)) if len(r) > 20 else None,
-                "high": num(np.nanmax(c[-252:])), "low": num(np.nanmin(c[-252:])), "holders": rows}
+                "px": num(px[j]), "day": num(px[j] / prev - 1), "day_ts": at(int(self.traded()[j]), 12), "today": day_of(time.time()) == int(self.traded()[j]), "month": back(21), "year": back(252), "vol": num(r.std() * np.sqrt(252)) if len(r) > 20 else None,
+                "high": num(np.nanmax(c[-252:])), "low": num(np.nanmin(c[-252:])), "holders": rows,
+                "idea": next((x for x in self.ideas(budget, lev)["ideas"] if x["sym"] == sym), None)}
 
     def matrix(self, lev=True, period="all", metric="ret"):
         """Beste Strategien je Startbudget im direkten Vergleich."""

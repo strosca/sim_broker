@@ -110,6 +110,18 @@ class AboutTest(unittest.TestCase):
         self.assertIsNone(picture(b"<html>"))
 
 
+    def test_new_logo_sources_retry_failures(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(d + "/x.db")
+            About(store)
+            store.q("INSERT INTO logos VALUES(?,?,?,?)", ("5AP.DE", b"", "", NOW))
+            About(store)
+            self.assertEqual(len(store.q("SELECT sym FROM logos")), 1)
+            with mock.patch.dict("simbroker.about.ICONS", {"5AP.DE": "example.org"}):
+                About(store)
+            self.assertEqual(len(store.q("SELECT sym FROM logos")), 0)
+
+
 class ExchangeTest(unittest.TestCase):
     def test_signal_trades_at_next_open(self):
         ex, b = small([100, 110, 120], [105, 115, 125], [1, 1, 0])
@@ -267,6 +279,29 @@ class WidenTest(Base):
 
 
 class ServiceTest(Base):
+    def test_0_ideas_match_the_books(self):
+        s, b = self.s, BUDGETS.index(2000)
+        d = s.ideas(2000)
+        top = [s.index(x["vid"]) for x in s.ranking(2000)[:10]]
+        self.assertTrue(d["ideas"])
+        for x in d["ideas"]:
+            self.assertEqual(x["bots"], int((s.book.qty[top, b, s.m.col[x["sym"]]] > 0).sum()))
+            self.assertEqual(sum(len(e["bots"]) for e in x["exits"]), x["bots"] + x["buying"])
+            self.assertTrue(x["pro"] or x["con"])
+        self.assertEqual(s.company(d["ideas"][0]["sym"], 2000)["idea"]["bots"], d["ideas"][0]["bots"])
+
+    def test_0_closed_exchange_keeps_its_last_change(self):
+        """Handelt nur ein Teil der Börsen, vergleicht jeder Wert mit dem Schluss vor seinem eigenen letzten Handelstag."""
+        s, m = self.s, self.s.m
+        j, last = m.col["SAP.DE"], m.bar_day == m.bar_day[-1]
+        with mock.patch.object(m, "valid", m.valid.copy()), mock.patch.object(s.feed, "quotes", {}):
+            m.valid[last, j] = False
+            prev, days = s.prev_close(), s.traded()
+            self.assertEqual(days[j], m.days[-2])
+            self.assertEqual(prev[j], m.dC[-3, j])
+            other = m.col["EUNL.DE"]
+            self.assertEqual((days[other], prev[other]), (m.days[-1], m.dC[-2, other]))
+
     def ledger(self, vid, b):
         """Bargeld und Bestand allein aus den Trades nachrechnen."""
         cash, qty = BUDGETS[b], {}
@@ -287,7 +322,7 @@ class ServiceTest(Base):
                 self.assertGreaterEqual(cash, -0.01)
                 for sym, q in qty.items():
                     self.assertAlmostEqual(q, s.book.qty[i, b, s.m.col[sym]], places=6)
-        json.dumps([s.overview(5000), s.ranking(1000, "1w", "sharpe", False, None, 5), s.matrix(), s.markets(), s.ranking(2000, "live"), s.ranking(2000, "1m", "adjusted"), s.matrix(metric="adjusted")], allow_nan=False)
+        json.dumps([s.overview(5000), s.ranking(1000, "1w", "sharpe", False, None, 5), s.matrix(), s.markets(), s.ranking(2000, "live"), s.ranking(2000, "1m", "adjusted"), s.matrix(metric="adjusted"), s.ideas(2000), s.ideas(50000, False)], allow_nan=False)
         for v in s.vs:
             json.dumps([s.detail(v.vid, 1000), s.trades(v.vid, 1000)], allow_nan=False)
 
@@ -491,7 +526,7 @@ class ServiceTest(Base):
             except urllib.error.HTTPError as e:
                 return e.code, e.read()
         js = {"Content-Type": "application/json"}
-        for p in ("/", "/api/status", "/api/settings", "/api/overview?budget=2000", "/api/ranking", "/api/matrix", "/api/markets", "/api/ranking?metric=sweet&beat=1&risk=4", "/api/company?sym=SAP.DE",
+        for p in ("/", "/api/status", "/api/settings", "/api/overview?budget=2000", "/api/ranking", "/api/matrix", "/api/markets", "/api/ideas?budget=2000&lev=0", "/api/ranking?metric=sweet&beat=1&risk=4", "/api/company?sym=SAP.DE",
                   "/api/overview?days=7", "/api/curve?vid=hold-EUNL.DE", "/api/price?sym=SAP.DE&days=7", "/api/price?sym=SAP.DE&days=92", "/api/price?sym=SAP.DE&days=100000"):
             self.assertEqual(call(p)[0], 200, p)
         self.assertEqual(call("/../store.py")[0], 404)

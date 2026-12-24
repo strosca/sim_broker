@@ -27,6 +27,7 @@ Auf dem iPhone die Adresse in Safari öffnen und über Teilen zum Home-Bildschir
 - **Risiko:** Klasse 1 bis 7 nach der Rechenweise der EU-Basisinformationsblätter, 1 bis 5 Sterne nach dem Prinzip von Morningstar, dazu die einzelnen Kennzahlen auf der Seite jedes Bots (`simbroker/risk.py`).
 - **Sweetspot:** Gewinn geteilt durch den größten Rückgang im selben Zeitraum. Gezeigt werden nur Bots, die den MSCI World schlagen.
 - **Kombinierte Bots:** „Kombi“ teilt das Geld fest auf mehrere Strategien auf, „Sweetspot Top n“ kopiert die Bots mit dem besten Verhältnis von Gewinn zu Rückgang.
+- **Ideen:** Die Übersicht zeigt, worauf die Top 10 setzen, mit Gründen, Verkaufsregeln und einer Rückschau über alle Wochen, jeweils nur mit dem Wissen von damals. Der Stop nach Schwankung ist die einzige Angabe, die keine Regel der Bots ist (`simbroker/ideas.py`).
 - **Erklärungen:** Jeder Bot hat einen Artikel mit seinen Regeln und zwei Beispielen aus seinen eigenen Trades (`simbroker/explain.py`).
 - **Logos und Nachrichten:** Der Server holt Logos beim Icon-Dienst von Google und speichert sie. Nachrichten kommen über Yahoo, nur von Redaktionen wie dpa-AFX, Reuters und Handelsblatt (`simbroker/about.py`).
 - **Live:** Die gestrichelte Linie im Verlauf trennt Rückrechnung und Live-Betrieb.
