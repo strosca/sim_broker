@@ -142,6 +142,14 @@ class Service:
         base.update({e["sym"]: (e["name"], e["kind"], 8) for e in self.cfg["extra"]})
         return base
 
+    def stocks(self):
+        return [s for s, x in self.info().items() if x[1] == "stock"]
+
+    def reports_ready(self):
+        """Einzelne Ausfälle dürfen den Start nicht verhindern."""
+        syms = self.stocks()
+        return self.feed.reports_done(syms) >= 0.9 * len(syms)
+
     def names(self):
         return {**{s: n for s, n, *_ in UNIVERSE}, **{e["sym"]: e["name"] for e in self.cfg["extra"]}}
 
@@ -171,7 +179,9 @@ class Service:
                     self.jobs.pop(0)()
                     first = first or self.m is None
                 due_bar, polled = now >= self.next_done(last_poll), False
-                if first or retry or due_bar or (market_open(now) and now - last_poll >= POLL):
+                # Fehlen noch Jahresberichte, auch bei geschlossener Börse weitermachen statt bis zum nächsten Handelstag zu warten
+                late = now - last_poll >= 600 and not self.reports_ready()
+                if first or retry or due_bar or late or (market_open(now) and now - last_poll >= POLL):
                     last_poll = now
                     with self.work:
                         self.cycle(now, loud=self.m is None)
@@ -234,8 +244,16 @@ class Service:
         self.feed.refresh(list(info), daily=daily, progress=lambda i, n, s: loud and self.say(
             "data", f"Lädt echte Kurse: {info[s][0]}", i / n * 50), since=self.since(now))
         self.widen(list(info), now)
-        reports = self.feed.refresh_reports([x for x in info if info[x][1] == "stock"], now, lambda i, n, s: loud and self.say(
+        waiting = not self.reports_ready()
+        reports = self.feed.refresh_reports(self.stocks(), now, lambda i, n, s: loud and self.say(
             "data", f"Lädt Jahresberichte: {info[s][0]}", 50 + i / n * 10))
+        if waiting and self.reports_ready():  # Was mit halben Daten gerechnet wurde, zählt nicht
+            with self.store.tx():
+                for v in self.variants():
+                    if v.f.get("reports"):
+                        for t in ("state", "equity", "trades"):
+                            self.store.q(f"DELETE FROM {t} WHERE vid=?", (v.vid,))
+            reports = True
         loud = loud or self.m is None
         newest = self.store.q("SELECT MAX(ts) FROM bars_h")[0][0]
         if newest is None:
@@ -282,8 +300,9 @@ class Service:
         m = Market.load(self.store, info, now)
         if m is None:
             return
-        # Bots nach Firmenzahlen erst nachrechnen, wenn die Zahlen da sind, sonst stünde in ihrer Historie nur Bargeld
-        vs = [v for v in self.variants() if m.reports or not v.f.get("reports")]
+        # Bots nach Firmenzahlen erst nachrechnen, wenn fast alle Zahlen da sind, sonst stimmt ihre Historie nicht
+        ready = self.reports_ready()
+        vs = [v for v in self.variants() if ready or not v.f.get("reports")]
         sig = compute(m, vs, lambda i, n: loud and self.say("signals", "Berechnet Signale", 60 + i / n * 15))
         spread = [info[s][2] * self.cfg["spread"] for s in m.syms]
         cur = self.store.get("cursor")
@@ -960,7 +979,7 @@ class Service:
             out.append({"title": title, "level": level, "papers": labs.papers(src), "finding": finding, "how": how, "bots": bots,
                         "mean": num(np.mean([x["ret"] for x in bots])) if bots else None})
         firms = sorted(({"sym": s, "name": names.get(s, s), **f} for j, s in enumerate(m.syms) if m.kinds[j] == "stock" for f in [self.firm(j)] if f and f["points"] is not None), key=lambda x: -x["points"])
-        return {"methods": out, "bench": num(bench) if bench is not None else None, "start": int(self.ts[0]), "firms": firms[:10], "rated": len(firms), "decay": labs.papers(["decay"])[0]}
+        return {"methods": out, "bench": num(bench) if bench is not None else None, "start": int(self.ts[0]), "firms": firms[:10], "rated": len(firms), "loaded": self.feed.reports_done(self.stocks()), "stocks": len(self.stocks()), "decay": labs.papers(["decay"])[0]}
 
     def company(self, sym, budget, lev=True):
         """Alles zu einem Wert: Beschreibung, Kursverlauf und welche Bots ihn gerade halten."""

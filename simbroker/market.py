@@ -290,9 +290,16 @@ class Feed:
                     if not isinstance(e, Unusable):
                         continue  # beim nächsten Abruf noch einmal
                 checked[sym] = now
+                if len(checked) % 20 == 0:
+                    self.s.set("reports", checked)
         finally:
             self.s.set("reports", checked)
         return got
+
+    def reports_done(self, syms):
+        """Bei wie vielen dieser Werte schon einmal nachgesehen wurde."""
+        checked = self.s.get("reports", {})
+        return sum(x in checked for x in syms)
 
     def save(self):
         for k in ("quotes", "titles", "fetched", "dailies", "fines"):

@@ -431,22 +431,23 @@ const ratio1 = (v) => (v == null ? "–" : N1.format(v)), share0 = (v) => (v == 
 const firmLine = (x) => symLine({ ...x, note: `${x.loss ? "Verlust" : "KGV " + ratio1(x.kgv)}, KBV ${ratio1(x.kbv)}, Rendite ${share0(x.roe)}` }, h("b.num", null, N0.format(x.points * 100)));
 const firmStats = (f, stat) => h("dl.stats", null, stat("Kurs je Gewinn (KGV)", f.loss ? "Verlust" : ratio1(f.kgv)), stat("Kurs je Buchwert (KBV)", ratio1(f.kbv)), stat("Eigenkapitalrendite", share0(f.roe)), stat("Schulden je Bilanzsumme", share0(f.debt)),
   ["günstig", "profitabel", "stabil"].map((t, i) => stat(`Punkte ${t}`, f.marks[i] == null ? "–" : `${N0.format(f.marks[i] * 100)} von 100`)));
-function methodCard(x) {
+function methodCard(x, wait) {
   const [label, color] = LEVEL[x.level];
   const box = fold("", h("div.fold-body.idea", null,
     x.papers.length > 0 && h("p.papers", null, paperLinks(x.papers)),
     h("h3", null, x.papers.length ? "Was die Forschung fand" : "Hintergrund"), h("p", null, x.finding), h("h3", null, "So ist es hier gebaut"), h("p", null, x.how),
-    h("h3", null, "Bots dazu"), x.bots.length ? x.bots.slice(0, 6).map((b) => h("a.line", { href: botLink(b.vid) }, h("div.grow.cut", null, b.name), h("b.num." + tone(b.ret), null, pct(b.ret)))) : h("p.dim", null, "Startet, sobald die Firmenzahlen geladen sind."),
+    h("h3", null, "Bots dazu"), x.bots.length ? x.bots.slice(0, 6).map((b) => h("a.line", { href: botLink(b.vid) }, h("div.grow.cut", null, b.name), h("b.num." + tone(b.ret), null, pct(b.ret)))) : h("p.dim", null, wait),
     x.bots.length > 6 && h("p.small.dim", null, `und ${x.bots.length - 6} weitere`)), false, "lab:" + x.title);
   box.classList.add("card", "pick");
   box.firstElementChild.replaceChildren(h("div.grow", null, h("div.cut", { style: "font-weight:600" }, x.title), h("div.small.dim", null, h("i.dot" + (color && "." + color)), label)),
-    x.mean == null ? "" : h("div.num", null, h("b." + tone(x.mean), null, pct(x.mean)), h("div.small.dim", null, x.bots.length > 1 ? `Schnitt aus ${x.bots.length}` : "1 Bot")));
+    x.mean == null ? h("div.small.dim", null, "Startet noch") : h("div.num", null, h("b." + tone(x.mean), null, pct(x.mean)), h("div.small.dim", null, x.bots.length > 1 ? `Schnitt aus ${x.bots.length}` : "1 Bot")));
   return box;
 }
 async function pageLabs() {
   const d = await load(`labs?budget=${state.budget}&lev=${+state.lev}`), n = (l) => d.methods.filter((x) => x.level === l).length;
   const top = calm() ? [h("div.lead-top", null, homeTabs(), budgetPick())] : [h("div.head", null, h("h1", null, "Übersicht"), homeTabs(), levToggle()), h("div.bar-row", null, budgetChips())];
-  const group = (title, l) => [h("h2.sep", null, title), l.map(methodCard)], by = (...k) => d.methods.filter((x) => k.includes(x.level));
+  const wait = d.loaded < d.stocks * 0.9 ? `Der Server lädt gerade die Jahresberichte, ${d.loaded} von ${d.stocks} sind da. Danach startet der Bot von selbst.` : "Die Jahresberichte sind da, der Bot rechnet gerade seinen Verlauf nach.";
+  const group = (title, l) => [h("h2.sep", null, title), l.map((x) => methodCard(x, wait))], by = (...k) => d.methods.filter((x) => k.includes(x.level));
   return [...(calm() ? [] : top), h("div.stack.narrow", null, calm() && top,
     h("section.card", null, h("h2", null, "Forschung oder Bauchgefühl?"),
       h("p", null, `Hinter ${n("ja")} von ${d.methods.length} Methoden steht Forschung, die einen Vorteil fand. ${n("offen")} sind umstritten, bei ${n("nein")} fanden Studien keinen, und ${n("eigen") === 1 ? "eine ist" : n("eigen") + " sind"} unsere eigene Idee.`),
@@ -455,7 +456,7 @@ async function pageLabs() {
         h("p.dim", { style: "margin-top:6px" }, "Eine Auswertung vieler solcher Methoden fand außerdem: Nach der Veröffentlichung fiel ihr Ertrag um 58 %. ", paperLinks([d.decay])),
         h("p.dim", { style: "margin-top:6px" }, "Die meisten Studien kaufen Gewinner und wetten zugleich gegen Verlierer. Die Bots hier kaufen nur. Außerdem enthält die Aktienliste die großen Firmen von heute, das schönt alle Aktien-Bots.")], false, "labs-howto")),
     h("section.card", null, h("h2", null, "Bewertung nach Firmenzahlen"),
-      d.firms.length ? [h("p", null, `Von ${d.rated} Aktien haben diese gerade die meisten Punkte für günstig, profitabel und stabil. 100 ist das Höchste.`), h("div", { style: "margin-top:6px" }, d.firms.map(firmLine))] : h("p.dim", null, "Die Jahreszahlen werden gerade geladen."),
+      d.firms.length ? [h("p", null, `Von ${d.rated} Aktien haben diese gerade die meisten Punkte für günstig, profitabel und stabil. 100 ist das Höchste.`), h("div", { style: "margin-top:6px" }, d.firms.map(firmLine))] : h("p.dim", null, wait),
       fold("So bewertet man eine Firma", h("div.idea", null,
         h("h3", null, "Ist sie günstig?"), h("p", null, "Das KGV teilt den Kurs durch den Gewinn je Aktie. Bei 100 € Kurs und 5 € Gewinn ist es 20, du zahlst also 20 Jahresgewinne. Das KBV vergleicht den Kurs mit dem, was der Firma nach Abzug der Schulden gehört."),
         h("h3", null, "Ist sie profitabel?"), h("p", null, "Die Eigenkapitalrendite sagt, wie viel Gewinn aus 100 € eigenem Geld wird. Dazu zählt der Bruttogewinn je Bilanzsumme."),
