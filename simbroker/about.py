@@ -1,8 +1,10 @@
 """Logos und Nachrichten zu einzelnen Werten. Beides ist Beiwerk: fällt es aus, fehlt es einfach."""
 import json
 import logging
+import struct
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -15,6 +17,10 @@ NEWS = "https://query2.finance.yahoo.com/v1/finance/search?"
 DAY = 86400
 # Nur Redaktionen und Nachrichtenagenturen, keine Pressemitteilungen, Kauftipps oder Werbung
 SOURCES = {"dpa-AFX", "Reuters", "Euronews", "Handelsblatt", "WirtschaftsWoche", "manager magazin"}
+# Hier liefert die eigentliche Seite kein oder nur ein winziges Bild
+ICONS = {"abc.xyz": "google.com", "amd.com": "ir.amd.com", "conocophillips.com": "www.conocophillips.com", "costco.com": "costco.co.uk",
+         "deere.com": "shop.deere.com", "dhl.com": "dhl.de", "exxonmobil.com": "exxon.com", "intesasanpaolo.com": "group.intesasanpaolo.com",
+         "mtu.de": "aeroreport.de", "paloaltonetworks.com": "www.paloaltonetworks.com", "totalenergies.com": "totalenergies.fr", "unitedhealthgroup.com": "uhc.com", "vaneck.com": "vaneck.eu"}
 KINDS = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF8": "image/gif", b"\x00\x00\x01\x00": "image/x-icon", b"RIFF": "image/webp"}
 
 
@@ -25,7 +31,9 @@ def get(url, limit=400_000):
 
 
 def picture(blob):
-    """Bildtyp am Inhalt erkennen, alles andere ablehnen."""
+    """Bildtyp am Inhalt erkennen. Alles andere und unscharfe Winzlinge ablehnen, dann erscheinen Initialen."""
+    if blob.startswith(b"\x89PNG") and (len(blob) < 24 or struct.unpack(">I", blob[16:20])[0] < 32):
+        return None
     return next((kind for head, kind in KINDS.items() if blob.startswith(head)), None)
 
 
@@ -59,16 +67,20 @@ class About:
         if sym not in ABOUT:
             return None
         row = self.s.q("SELECT ts, kind, blob FROM logos WHERE sym=?", (sym,))
-        if row and (row[0][1] or time.time() - row[0][0] < 7 * DAY):
-            return (row[0][2], row[0][1]) if row[0][1] else None
+        if row and picture(row[0][2]):
+            return row[0][2], row[0][1]
+        if row and not row[0][1] and time.time() - row[0][0] < 7 * DAY:
+            return None
+        lost = False  # ohne Netz schon nach einer Stunde wieder versuchen, nicht erst nach einer Woche
         with self.gate:
             try:
-                blob = self.fetch(LOGO + urllib.parse.quote(ABOUT[sym][0]))
+                site = ABOUT[sym][0]
+                blob = self.fetch(LOGO + urllib.parse.quote(ICONS.get(site, site)))
             except (OSError, ValueError) as e:
                 log.info("Logo %s: %s", sym, e)
-                blob = b""
+                blob, lost = b"", not isinstance(e, urllib.error.HTTPError)
         kind = picture(blob)
-        self.s.q("INSERT OR REPLACE INTO logos VALUES(?,?,?,?)", (sym, int(time.time()), kind or "", blob if kind else b""))
+        self.s.q("INSERT OR REPLACE INTO logos VALUES(?,?,?,?)", (sym, int(time.time()) - lost * (7 * DAY - 3600), kind or "", blob if kind else b""))
         return (blob, kind) if kind else None
 
     def news(self, sym, name):
