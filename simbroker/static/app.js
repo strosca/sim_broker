@@ -149,6 +149,33 @@ function heart(vid, on, name) {
   return b;
 }
 
+/**
+ * Ruhige Linie für die Anzeige: gleitender Mittelwert über wenige Pixel, dazwischen weiche Bögen.
+ * Erster und letzter Punkt bleiben exakt. Alle Zahlen, auch am Fadenkreuz, sind weiter die echten Werte.
+ * xy: [[x, y]] in Pixeln, nach x geordnet. Liefert {d, at(x)}.
+ */
+function soften(xy, blur = 1.8) {
+  const n = xy.length, x0 = xy[0][0], x1 = xy[n - 1][0], wide = x1 - x0, m = Math.max(2, Math.round(wide / 3)), dx = wide / m;
+  if (n < 3 || wide <= 0) return { d: "M" + xy.map((p) => p.join(" ")).join("L"), at: () => xy[n - 1][1] };
+  // Auf ein gleichmäßiges Raster bringen, dabei geht kein Punkt verloren
+  const fine = m * 3, raw = [];
+  for (let i = 0, j = 0; i <= fine; i++) {
+    const x = x0 + wide * i / fine;
+    while (j < n - 2 && xy[j + 1][0] < x) j++;
+    const [a, b] = [xy[j], xy[j + 1]], f = b[0] > a[0] ? Math.min(1, (x - a[0]) / (b[0] - a[0])) : 1;
+    raw.push(a[1] + (b[1] - a[1]) * f);
+  }
+  const r = Math.min(fine, Math.ceil(blur * 3)), w = Array.from({ length: 2 * r + 1 }, (_, k) => Math.exp(-(((k - r) / blur) ** 2) / 2)), sum = w.reduce((a, b) => a + b);
+  const val = (i) => (i < 0 ? 2 * raw[0] - raw[-i] : i > fine ? 2 * raw[fine] - raw[2 * fine - i] : raw[i]); // an den Enden gespiegelt
+  const y = Array.from({ length: m + 1 }, (_, i) => w.reduce((a, k, j) => a + k * val(i * 3 + j - r), 0) / sum);
+  let d = `M${x0.toFixed(1)} ${y[0].toFixed(1)}`;
+  for (let i = 0; i < m; i++) {
+    const X = (k) => (x0 + dx * k).toFixed(1), s0 = (y[Math.min(m, i + 1)] - y[Math.max(0, i - 1)]) / 6, s1 = (y[Math.min(m, i + 2)] - y[i]) / 6;
+    d += `C${X(i + 1 / 3)} ${(y[i] + s0).toFixed(1)} ${X(i + 2 / 3)} ${(y[i + 1] - s1).toFixed(1)} ${X(i + 1)} ${y[i + 1].toFixed(1)}`;
+  }
+  return { d, at: (x) => { const f = Math.max(0, Math.min(m, (x - x0) / dx)), i = Math.min(m - 1, Math.floor(f)); return y[i] + (y[i + 1] - y[i]) * (f - i); } };
+}
+
 const GRIP = 28; // Breite der Schieberegler, zugleich der Rand des Diagramms im neuen Design
 /** Liniendiagramm mit Fadenkreuz. series: [{name, vals, color, area}] */
 function lineChart(ts, series, { height = 270, live, base, bare, xs } = {}) {
@@ -186,8 +213,10 @@ function lineChart(ts, series, { height = 270, live, base, bare, xs } = {}) {
         s("text", { x: x + (flip ? -5 : 5), y: top + 5, "text-anchor": flip ? "end" : "start" }, "Live ab hier"));
     }
     for (const x of [...S].reverse()) {
-      const d = x.v.map((v, i) => (v == null ? "" : (i && x.v[i - 1] != null ? "L" : "M") + X(i).toFixed(1) + " " + Y(v).toFixed(1))).join("");
-      if (x.area) svg.append(s("path", { d: d + `L${X(n - 1)} ${height - bot}L${X(0)} ${height - bot}Z`, fill: x.color, opacity: 0.1 }));
+      const from = x.v.findIndex((v) => v != null), xy = x.v.flatMap((v, i) => (v == null ? [] : [[X(i), Y(v)]]));
+      if (!xy.length) continue;
+      const { d } = x.soft = soften(xy);
+      if (x.area) svg.append(s("path", { d: d + `L${X(n - 1)} ${height - bot}L${X(from)} ${height - bot}Z`, fill: x.color, opacity: 0.1 }));
       svg.append(s("path", { d, fill: "none", stroke: x.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
     }
     const end = S[0].v.at(-1);
@@ -201,7 +230,7 @@ function lineChart(ts, series, { height = 270, live, base, bare, xs } = {}) {
       const x = X(cur), r = box.getBoundingClientRect(), tip = $("#tip");
       cross.setAttribute("visibility", "visible");
       cross.children[0].setAttribute("x1", x); cross.children[0].setAttribute("x2", x);
-      S.forEach((q, k) => { const c = cross.children[k + 1]; c.setAttribute("cx", x); c.setAttribute("cy", Y(q.v[cur] ?? lo)); });
+      S.forEach((q, k) => { const c = cross.children[k + 1]; c.setAttribute("cx", x); c.setAttribute("cy", q.soft?.at(x) ?? Y(lo)); });
       tip.replaceChildren(h("div.dim", null, when(T[cur], true)), ...S.map((q) => h("div", null, h("i", { style: "background:" + q.color }), h("b", null, eur(q.v[cur])), h("span.dim", null, q.name, base ? " " + pct(q.v[cur] / base - 1) : ""))));
       tip.hidden = false;
       const tw = tip.offsetWidth;
@@ -248,9 +277,9 @@ function homeCards(d) {
 /** Schlichter Verlauf ohne Achsen für die Kacheln */
 function flat(vals, bench) {
   const all = bench ? vals.concat(bench) : vals, lo = Math.min(...all), hi = Math.max(...all), n = vals.length;
-  const path = (v) => "M" + v.map((y, i) => `${(i / (n - 1) * 300).toFixed(1)} ${(94 - (y - lo) / (hi - lo || 1) * 86).toFixed(1)}`).join("L");
+  const path = (v) => soften(v.map((y, i) => [i / (n - 1) * 360, 94 - (y - lo) / (hi - lo || 1) * 86])).d;
   const line = (v, c, w) => s("path", { d: path(v), fill: "none", stroke: `var(--${c})`, "stroke-width": w, "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke" });
-  return s("svg", { class: "area", viewBox: "0 0 300 100", preserveAspectRatio: "none", "aria-hidden": "true" }, s("path", { d: path(vals) + "L300 100L0 100Z", fill: "var(--accent)", opacity: 0.1 }), ...(bench ? [line(bench, "muted", 1.2)] : []), line(vals, "accent", 2));
+  return s("svg", { class: "area", viewBox: "0 0 360 100", preserveAspectRatio: "none", "aria-hidden": "true" }, s("path", { d: path(vals) + "L360 100L0 100Z", fill: "var(--accent)", opacity: 0.1 }), ...(bench ? [line(bench, "muted", 1.2)] : []), line(vals, "accent", 2));
 }
 /** Favoriten und der beste Bot als wischbare Kacheln mit Punkten darunter */
 function carousel(d, onChange) {
