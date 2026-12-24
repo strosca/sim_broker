@@ -34,7 +34,7 @@ const when = (t, long) => new Date(t * 1000).toLocaleString("de-DE", long ? { ti
 const BUDGETS = [1000, 2000, 3000, 5000, 7500, 10000, 15000, 20000, 30000, 50000];
 const state = {
   budget: BUDGETS.includes(+localStorage.budget) ? +localStorage.budget : 10000,
-  lev: localStorage.hebel === "1", home: localStorage.home, period: "all", metric: "ret", cat: "", cmp: "1", view: "list", find: "", win: null, busy: false,
+  lev: localStorage.hebel === "1", home: localStorage.home, period: "all", metric: "ret", cat: "", cmp: "1", find: "", win: null, busy: false,
 };
 /** Das ruhige Handy-Design: nur auf schmalen Bildschirmen und in den Einstellungen abschaltbar */
 const narrow = matchMedia("(max-width:820px)");
@@ -143,6 +143,7 @@ function heart(vid, on, name) {
     on = !on;
     await api("favorite", { vid, on });
     b.classList.toggle("on", on);
+    for (const v of views.values()) if (v !== view) v.version = null; // die Übersicht zeigt Favoriten und muss neu laden
     b.setAttribute("aria-pressed", String(on));
     toast(on ? "Steht jetzt vorn auf der Übersicht" : "Kein Favorit mehr");
   });
@@ -179,7 +180,7 @@ function soften(xy, blur = 1.8) {
 const GRIP = 28; // Breite der Schieberegler, zugleich der Rand des Diagramms im neuen Design
 /** Liniendiagramm mit Fadenkreuz. series: [{name, vals, color, area}] */
 function lineChart(ts, series, { height = 270, live, base, bare, xs } = {}) {
-  const box = h("div.chart" + (bare ? "" : ".full"), { tabindex: "0", role: "img", "aria-label": series.map((x) => `${x.name}: zuletzt ${eur(x.vals.at(-1))}`).join(", ") });
+  const box = h("div.chart" + (bare ? "" : ".full"), { style: `min-height:${height}px`, tabindex: "0", role: "img", "aria-label": series.map((x) => `${x.name}: zuletzt ${eur(x.vals.at(-1))}`).join(", ") });
   const n0 = ts.length, step = Math.max(1, Math.ceil(n0 / 1300));
   const idx = []; for (let i = 0; i < n0; i += step) idx.push(i);
   if (idx.at(-1) !== n0 - 1) idx.push(n0 - 1);
@@ -339,10 +340,10 @@ function glance(d) {
   return h("section.card", null, h("h2", null, "Jetzt im Blick"), bar, list);
 }
 const budgetPick = () => h("label.budget", null, "Startbudget ", h("select", { onchange: (e) => { save("budget", +e.target.value); draw(); } }, BUDGETS.map((b) => h("option", { value: String(b), selected: b === state.budget }, eur(b, 0)))));
-const homeTabs = () => chips([["bots", "Bots"], ["ideas", "Ideen"]], state.home || "bots", (v) => { save("home", v); draw(); scrollTo(0, 0); }, true);
+const homeTabs = () => chips([["bots", "Bots"], ["ideas", "Ideen"]], view.page === "ideen" ? "ideas" : "bots", (v) => { save("home", v); visit(homeLink()); }, true);
+const homeLink = () => (state.home === "ideas" ? "#/ideen" : "#/");
 async function pageHome() {
-  if (state.home === "ideas") return pageIdeas();
-  const d = await api(`overview?budget=${state.budget}&lev=${+state.lev}` + (calm() ? "&days=" + RANGES.find((r) => r[0] === (state.homeRange || "max"))[2] : ""));
+  const d = await load(`overview?budget=${state.budget}&lev=${+state.lev}` + (calm() ? "&days=" + RANGES.find((r) => r[0] === (state.homeRange || "max"))[2] : ""));
   state.tile = Math.min(state.tile || 0, d.tiles.length - 1);
   const L = d.tiles[state.tile];
   if (calm()) return calmHome(d, L);
@@ -406,7 +407,7 @@ function recordCard(d) {
     fold("So ist das gerechnet", [h("p.dim", null, "Für jede Woche des letzten Jahres habe ich die damalige Top 10 bestimmt, nur mit dem Wissen von damals. Gekauft wird gedanklich am Tag danach, ohne Gebühren. Die Zeiträume überlappen sich, und ein einziges Jahr sagt wenig über andere Marktphasen. Die Aktienliste ist die von heute. Firmen, die bis heute groß geworden sind, sind darin überzählig, deshalb zählt vor allem der Abstand zur Zeile „Alle Aktien der Liste“.")], false, "record"));
 }
 async function pageIdeas() {
-  const d = await api(`ideas?budget=${state.budget}&lev=${+state.lev}`), main = d.ideas.filter((x) => x.back !== "schmal"), rest = d.ideas.filter((x) => x.back === "schmal");
+  const d = await load(`ideas?budget=${state.budget}&lev=${+state.lev}`), main = d.ideas.filter((x) => x.back !== "schmal"), rest = d.ideas.filter((x) => x.back === "schmal");
   const group = (key) => { const l = main.filter((x) => x.back === key); return l.length > 0 && [h("h2.sep", null, BACK[key]), l.map(ideaCard)]; };
   const top = calm() ? [h("div.lead-top", null, homeTabs(), budgetPick())] : [h("div.head", null, h("h1", null, "Übersicht"), homeTabs(), levToggle()), h("div.bar-row", null, budgetChips())];
   return [...(calm() ? [] : top), h("div.stack.narrow", null, calm() && top,
@@ -455,15 +456,15 @@ async function sweetspot() {
       h("p.dim.small", { style: "margin-bottom:8px" }, "Die Zahl rechts sagt, wie viel Prozent Gewinn es je 1 % größtem Rückgang gab.", bench && ` Der MSCI World kommt auf ${N1.format(ratio(bench))}.`, " Gezeigt werden nur Bots, die mehr Gewinn machten als er."),
       hits.length ? hits.slice(0, 15).map(row) : h("div.empty", null, "Mit diesen Grenzen schlägt gerade kein Bot den MSCI World. Erhöhe das Risiko oder wähle einen anderen Zeitraum.")));
 }
-async function pageCharts() {
+async function pageCharts(sub) {
   const q = `lev=${+state.lev}&period=${state.period}&metric=${state.metric}`;
   const head = [
-    h("div.head", null, h("h1", null, "Charts"), chips([["list", "Rangliste"], ["sweet", "Sweetspot"], ["matrix", "Budgets"]], state.view, (v) => { state.view = v; draw(); }, true)),
+    h("div.head", null, h("h1", null, "Charts"), chips([["list", "Rangliste"], ["sweet", "Sweetspot"], ["matrix", "Budgets"]], sub || "list", (v) => visit(v === "list" ? "#/charts" : "#/charts/" + v), true)),
   ];
   const filters = (...more) => h("div.bar-row", null, chips(PERIODS, state.period, (v) => { state.period = v; draw(); }, true), metricPick(), ...more, levToggle());
-  if (state.view === "sweet") return [...head, await sweetspot()];
-  if (state.view === "matrix") {
-    const d = await api("matrix?" + q), show = (v) => (state.metric === "sharpe" ? N2.format(v) : pct(v));
+  if (sub === "sweet") return [...head, await sweetspot()];
+  if (sub === "matrix") {
+    const d = await load("matrix?" + q), show = (v) => (state.metric === "sharpe" ? N2.format(v) : pct(v));
     const flat = d.rows.flatMap((r) => r.vals), hi = Math.max(...flat.map(Math.abs), 1e-9);
     return [...head, filters(), h("h2", { style: "margin-bottom:12px" }, "Bester Bot je Startbudget"),
       h("div.winners", null, d.winners.map((w) => h("a", { href: botLink(w.vid), onclick: () => save("budget", w.budget) }, h("span.dim.small", null, eur(w.budget, 0)), h("b." + tone(w.val), null, show(w.val)), h("span.small", null, w.name + (w.lev > 1 ? ` ${w.lev}×` : ""))))),
@@ -473,7 +474,7 @@ async function pageCharts() {
           r.vals.map((v, k) => h("td", null, h("a.cell" + (r.ranks[k] === 1 ? ".first" : ""), { href: botLink(r.vid), onclick: () => save("budget", d.budgets[k]), title: `Platz ${r.ranks[k]} bei ${eur(d.budgets[k], 0)}`, style: `background:color-mix(in srgb,var(--${v >= 0 ? "accent" : "down"}) ${Math.round(4 + Math.abs(v) / hi * 34)}%,var(--card))` }, show(v))))))))),
       h("p.small.dim", { style: "margin-top:10px" }, "Umrandet: Platz 1 bei diesem Startbudget.")];
   }
-  const rows = await api(`ranking?budget=${state.budget}&${q}&cmp=${state.cmp}&cat=${encodeURIComponent(state.cat)}`);
+  const rows = await load(`ranking?budget=${state.budget}&${q}&cmp=${state.cmp}&cat=${encodeURIComponent(state.cat)}`);
   if (state.metric === "sharpe") rows.forEach((x) => (x.byRisk = true));
   if (state.metric !== "ret" || state.period !== "all") rows.forEach((x) => (x.part = true)); // Bestplätze gelten für die Gesamtrendite
   const list = h("div" + (calm() ? ".card" : "")), cats = ["Momentum", "Trend", "Rücksetzer", "Faktoren", "Lernend", "Saison", "Stundentakt", "Meta", "Vergleich"];
@@ -488,6 +489,7 @@ async function pageCharts() {
   return [...head, h("div.bar-row", { style: "margin-bottom:12px" }, budgetChips()), filters(selects), list];
 }
 
+const YEAR = ["1y", "1J", 365];
 const RANGES = [["1w", "1W", 7], ["1m", "1M", 31], ["3m", "3M", 92], ["6m", "6M", 183], ["max", "Max", 1e5]];
 /** Verlauf mit zwei Schiebereglern. Die Notiz darunter erklärt den gewählten Zeitraum, onWindow bekommt ihn für die Historie. */
 const FINE = 33 * 86400;
@@ -712,18 +714,18 @@ function articleCard(vid, budget, desc) {
   go();
   return box;
 }
-async function pageWert(sym) {
-  const d = await api(`company?sym=${encodeURIComponent(sym)}&budget=${state.budget}&lev=${+state.lev}`), box = h("div"), quick = h("div"), news = h("div");
+async function pageWert(sym, v) {
+  const d = await load(`company?sym=${encodeURIComponent(sym)}&budget=${state.budget}&lev=${+state.lev}`), box = h("div"), quick = h("div"), news = h("div");
   const paint = async (r) => {
     state.priceRange = r;
-    const p = await api(`price?sym=${encodeURIComponent(sym)}&days=${RANGES.find((x) => x[0] === r)[2]}`), v = p.vals;
+    const p = await api(`price?sym=${encodeURIComponent(sym)}&days=${[...RANGES, YEAR].find((x) => x[0] === r)[2]}`), v = p.vals;
     if (state.priceRange !== r) return;
     box.replaceChildren(h("div.delta." + tone(v.at(-1) - v[0]), null, pct(v.at(-1) / v[0] - 1), h("span.small.dim", null, ` seit ${when(p.ts[0])}`)), lineChart(p.ts, [{ name: "Kurs", vals: v, color: "var(--accent)", area: true }], { height: 170, bare: true, base: v[0] }));
-    quick.replaceChildren(chips([...RANGES.slice(0, 4), ["1y", "1J"], RANGES[4]].map((x) => [x[0], x[1]]), r, (x) => paint(x).catch((e) => toast(e.message)), true));
+    quick.replaceChildren(chips([...RANGES.slice(0, 4), YEAR, RANGES[4]].map((x) => [x[0], x[1]]), r, (x) => paint(x).catch((e) => toast(e.message)), true));
   };
-  state.kind = d.kind.replace("Aktien-", "");
-  RANGES.some((x) => x[0] === "1y") || RANGES.push(["1y", "1J", 365]);
+  v.title = d.kind.replace("Aktien-", "");
   await paint(state.priceRange || "6m");
+  if (v !== view) throw new Left();
   api("news?sym=" + encodeURIComponent(sym)).then((list) => list.length && news.replaceChildren(h("section.card", null, h("h2", null, "Nachrichten"), list.map((x) => h("a.line", { href: x.link, target: "_blank", rel: "noopener noreferrer" }, h("div.grow", null, h("div", null, x.title), h("div.small.dim", null, `${x.source}, ${when(x.ts, true)}`))))))).catch(() => {});
   const stat = (k, v, c) => h("div", null, h("dt", null, k), h("dd", { class: c || "" }, v));
   return [h("div.stack.narrow", null,
@@ -734,8 +736,8 @@ async function pageWert(sym) {
     news,
     h("section.card", null, h("h2", null, "Diese Bots halten ihn"), d.holders.length ? [h("p.small.dim", null, `${d.holders.length} Bots mit ${eur(state.budget, 0)} Startbudget`), d.holders.slice(0, 8).map((x) => h("a.line", { href: botLink(x.vid) }, h("div.grow", null, h("div.cut", null, x.name, " ", tag(x)), h("div.small.dim", null, `Platz ${x.rank}, ${N0.format(x.weight * 100)} % seines Geldes`)), h("b." + tone(x.ret), null, pct(x.ret))))] : h("p.dim", null, `Gerade hält kein Bot mit ${eur(state.budget, 0)} Startbudget diesen Wert.`)))];
 }
-async function pageBot(vid) {
-  const key = encodeURIComponent(vid), budget = state.budget, d = await api(`bot?vid=${key}&budget=${budget}&lev=${+state.lev}`);
+async function pageBot(vid, v) {
+  const key = encodeURIComponent(vid), budget = state.budget, d = await load(`bot?vid=${key}&budget=${budget}&lev=${+state.lev}`);
   const st = d.stats;
   const stat = (k, v, c) => h("div", null, h("dt", null, k), h("dd", { class: c || "" }, v));
   const maxB = Math.max(...d.budgets.map((b) => Math.abs(b.ret)), 1e-9), neg = d.budgets.some((b) => b.ret < 0), pos = d.budgets.some((b) => b.ret > 0), zero = neg && pos ? 50 : neg ? 100 : 0, span = neg && pos ? 50 : 100;
@@ -765,15 +767,15 @@ async function pageBot(vid) {
   };
   more.onclick = act(() => page(false));
   const post = (path, body, msg) => act(async () => { await api(path, body); toast(msg); await draw(); });
-  if (calm()) $("#slot").replaceChildren(heart(vid, d.fav, d.name));
+  if (calm()) v.slot = [heart(vid, d.fav, d.name)];
   const place = d.cat === "Vergleich" ? "Vergleichswert" : `Platz ${d.rank.rank} von ${d.field}`;
   const graph = (height) => explorer({ vid, name: calm() ? "Bot" : "Dieser Bot", ts: d.ts, eq: d.eq, bench: d.bench, live: d.live_from, budget: d.budget, height, full: true }, showTrades);
   const x = {
     article: articleCard(vid, budget, d.desc), risk: riskCard(d.profile),
     actions: h("div.actions", null, h("button.btn", { type: "button", onclick: post("pause", { vid, budget: state.budget, on: !d.paused }, d.paused ? "Bot läuft weiter" : "Bot pausiert") }, d.paused ? "Fortsetzen" : "Pausieren"),
         h("button.btn", { type: "button", onclick: ask("Wirklich neu starten?", post("reset", { vid, budget: state.budget }, "Bot startet mit frischem Geld")) }, "Zurücksetzen"),
-        h("button.btn", { type: "button", onclick: () => { state.draft = { family: d.fkey, params: { ...d.params }, lev: d.lev }; location.hash = "#/settings"; } }, "Als Vorlage"),
-        d.custom && h("button.btn.bad", { type: "button", onclick: ask("Wirklich löschen?", act(async () => { await api("variant-delete", { vid }); toast("Variante gelöscht"); location.hash = "#/charts"; })) }, "Löschen")),
+        h("button.btn", { type: "button", onclick: () => { state.draft = { family: d.fkey, params: { ...d.params }, lev: d.lev }; visit("#/settings"); } }, "Als Vorlage"),
+        d.custom && h("button.btn.bad", { type: "button", onclick: ask("Wirklich löschen?", act(async () => { await api("variant-delete", { vid }); toast("Variante gelöscht"); if (v === view) visit("#/charts", true); })) }, "Löschen")),
     held: h("section.block", { style: "margin-top:32px" }, h("h2", null, "Portfolio heute"),
           d.held.length ? h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, h("th", null, "Wert"), h("th.num.desk", null, "Stück"), h("th.num.desk", null, "Einstand"), h("th.num", null, "Kurswert"), h("th.num", null, "Gewinn"))),
             h("tbody", null, d.held.map((x) => h("tr", null, h("td.trade", null, h("b", null, valName(x)), h("div.small.dim", null, `${N0.format(x.weight * 100)} % Anteil`)), h("td.num.desk", null, QTY.format(x.qty)), h("td.num.desk", null, eur(x.avg)), h("td.num", null, eur(x.value)), h("td.num." + tone(x.pnl), null, sgn(x.pnl), h("div.small", null, pct(x.pnl_pct))))),
@@ -816,7 +818,7 @@ function ask(text, fn) {
 }
 
 async function pageMarket() {
-  const rows = await api("markets"), body = h("tbody");
+  const rows = await load("markets"), body = h("tbody");
   let sort = "day", dir = -1;
   const cols = [["name", "Wert"], ["px", "Kurs"], ["day", "Tag"], ["month", "1 Monat"], ["year", "1 Jahr"], ["holders", "Strategien"]];
   let needle = "";
@@ -827,13 +829,13 @@ async function pageMarket() {
 
 const OPTIONS = { takt: { 1: "täglich", 5: "wöchentlich", 21: "monatlich" }, pool: { alle: "Aktien und ETFs", aktien: "nur Aktien", etf: "nur ETFs" }, risiko: { 0: "nein", 1: "ja" } };
 const option = (k, v) => OPTIONS[k]?.[v] ?? (typeof v === "number" ? QTY.format(v) : v);
-async function pageSettings() {
-  const c = await api("settings"), form = { months: c.months, fee: c.fee, spread: c.spread, rate: c.rate, off: [...c.off], extra: [...c.extra] };
+async function pageSettings(_, v) {
+  const c = await load("settings"), form = { months: c.months, fee: c.fee, spread: c.spread, rate: c.rate, off: [...c.off], extra: [...c.extra] };
   const field = (label, input, hint) => h("div.field", null, h("label", null, label), input, hint && h("div.hint", null, hint));
   const number = (k, step, max) => h("input", { type: "number", step: String(step), min: "0", max: String(max), value: String(form[k]), "aria-label": k, onchange: (e) => (form[k] = +e.target.value) });
   const mlabel = h("b"), setM = (v) => { form.months = +v; mlabel.textContent = v == 1 ? "1 Monat" : v + " Monate"; };
   setM(form.months);
-  const apply = act(async () => { await api("settings", form); await api("rebuild", {}); toast("Alle Bots werden neu gerechnet"); location.hash = "#/"; });
+  const apply = act(async () => { await api("settings", form); await api("rebuild", {}); toast("Alle Bots werden neu gerechnet"); if (v === view) visit("#/"); });
   // Eigene Variante
   const jump = Boolean(state.draft), draft = state.draft || { family: "momentum", params: {}, lev: 1 };
   state.draft = null;
@@ -922,80 +924,122 @@ async function pageSettings() {
 
 // ---------------------------------------------------------------- Ablauf
 const themeColor = () => $("meta[name=theme-color]").setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--bg").trim());
-let seq = 0, route = null, status = {}, lastData = 0, touching = false;
-// Jeder Eintrag im Verlauf kennt seine Nummer und den Reiter, aus dem er stammt. So ist Zurück immer eindeutig.
+let status = {}, touched = 0;
+/* ---- Navigation ----
+   Jeder Wechsel der Ansicht ist genau ein Eintrag im Verlauf, Pfeil und Wischen gehen also immer einen Schritt zurück.
+   Eine Ansicht (view) besitzt Inhalt, Titel, Knöpfe oben und Reiter gemeinsam. Gezeigt wird immer eine ganze Ansicht, nie Teile von zweien.
+   Der Verlauf wird nur mit pushState und replaceState geschrieben. location.replace taugt dafür nicht: Safari lässt dabei den alten history.state stehen. */
 history.scrollRestoration = "manual";
-const place = () => { const [, page = "", arg = ""] = location.hash.split("/"); return { page, arg, key: page + arg }; };
-const DETAIL = { bot: "charts", wert: "markt" }; // Unterseite und ihr Reiter, falls man direkt auf ihr startet
-let swap = false, kept = new Map(), spot = history.state?.i != null ? history.state : { i: 0, tab: DETAIL[place().page] ?? place().page };
-history.replaceState(spot, "");
-/** Leiste oben und unten auf die Seite einstellen */
-function chrome(title) {
-  const { page } = place();
-  document.querySelectorAll("#nav a").forEach((a) => { const on = a.dataset.page === spot.tab; a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
-  $("#title").textContent = title || (page === "bot" ? "Bot" : page === "wert" ? "Aktie" : (NAV.find((x) => x[0] === page) || NAV[0])[2]);
-  $("#back").hidden = !(page in DETAIL);
-  $("#slot").replaceChildren(...(["", "charts"].includes(page) ? [levToggle()] : []));
+const PARENT = { bot: "charts", wert: "markt" }; // Unterseite und ihr Reiter, falls man direkt auf ihr startet
+const PAGES = { "": pageHome, ideen: pageIdeas, charts: pageCharts, bot: pageBot, markt: pageMarket, wert: pageWert, settings: pageSettings };
+const views = new Map();
+let view = null, going = 0; // going: Zeitgeber, solange ein Schritt zurück aussteht
+/** Beim Verlassen einer Ansicht bricht ihr Aufbau hier ab, damit er die neue nicht verändert */
+class Left extends Error {}
+const load = async (path) => { const v = view, d = await api(path); if (v !== view) throw new Left(); return d; };
+const parse = (hash) => { const [, page = "", arg = ""] = hash.split("/"); return page in PAGES ? { page, arg, key: page + "/" + arg } : { page: "", arg: "", key: "/" }; };
+/** Alles, was die Anzeige bestimmt. Beim Zurückgehen gelten wieder die Filter, mit denen die Seite verlassen wurde. */
+const filters = () => { const { budget, lev, home, busy, draft, await: a, awaitFrom, fine, ...rest } = state; return rest; };
+const basis = () => [state.budget, state.lev, document.documentElement.dataset.design, narrow.matches].join();
+const touching = () => Date.now() - touched < 5000; // Bei einer Wischgeste vom Rand meldet iOS das Loslassen nicht immer
+
+function makeView(i, hash, from) {
+  const at = parse(hash), tab = at.page in PARENT ? from ?? PARENT[at.page] : at.page === "ideen" ? "" : at.page;
+  const v = { ...at, i, tab, el: h("div.view", null, h("div.skeleton", { "aria-label": "Lädt" }, h("i"), h("i"), h("i"))), y: 0, at: 0, turn: 0, loading: false };
+  v.title = at.page === "bot" ? "Bot" : at.page === "wert" ? "Aktie" : NAV.find((x) => x[0] === tab)[2];
+  views.set(i, v);
+  return v;
 }
-/** Seitenwechsel. Zurück zeigt die vorige Seite sofort samt Scrollposition, ohne auf den Server zu warten. */
-function go() {
-  const { page, key } = place(), known = history.state?.i != null, sig = () => [state.budget, state.lev, document.documentElement.dataset.design, narrow.matches].join();
-  if (route !== null && main.dataset.key === route) kept.set(spot.i, { key: route, nodes: [...main.childNodes], y: scrollY, win: state.win, at: lastData, sig: sig(), version: status.version, title: $("#title").textContent });
-  if (known) spot = history.state;
-  else {
-    spot = { i: swap ? spot.i : spot.i + 1, tab: page in DETAIL ? spot.tab : page };
-    history.replaceState(spot, "");
-    for (const i of kept.keys()) if (i >= spot.i || i < spot.i - 8) kept.delete(i);
-  }
-  swap = false;
-  $("#tip").hidden = true;
-  const old = known && kept.get(spot.i);
-  if (!old || old.key !== key) return draw();
-  seq++;
-  state.win = old.win;
+const entry = (v) => ({ i: v.i, tab: v.tab, key: v.key });
+function frame(v) {
+  document.querySelectorAll("#nav a").forEach((a) => { const on = a.dataset.page === v.tab; a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
+  $("#title").textContent = v.title;
+  $("#back").hidden = !(v.page in PARENT);
+  $("#slot").replaceChildren(...(v.slot || (["", "ideen", "charts"].includes(v.page) ? [levToggle()] : [])));
+}
+function show(v) {
+  if (view) Object.assign(view, { y: scrollY, filters: filters(), turn: view.turn + 1, loading: false,
+    sides: [...view.el.querySelectorAll(".carousel,.chips,.scroll")].filter((x) => x.scrollLeft).map((x) => [x, x.scrollLeft]) });
+  view = v;
+  clearTimeout(going);
+  going = touched = 0;
   state.busy = false;
-  main.replaceChildren(...old.nodes);
+  if (v.filters) Object.assign(state, v.filters);
+  $("#tip").hidden = true;
   main.classList.remove("busy");
-  main.dataset.key = route = key;
-  lastData = old.at;
-  chrome(old.title);
-  scrollTo(0, old.y);
-  if (old.sig !== sig() || old.version !== status.version || Date.now() - old.at > 60000) setTimeout(() => route === key && draw(true), 400); // erst die Wischgeste ausklingen lassen
+  main.replaceChildren(v.el);
+  v.sides?.forEach(([x, left]) => (x.scrollLeft = left)); // Kacheln und breite Tabellen springen beim Aushängen auf Anfang
+  frame(v);
+  scrollTo(0, v.y);
+  if (!v.at) draw();
+  else if (v.basis !== basis()) draw(); // anderes Startbudget oder Hebel: sichtbar neu laden
+  else if (v.version !== status.version || Date.now() - v.at > 60000) setTimeout(() => v === view && draw(true), 400); // erst die Wischgeste ausklingen lassen
 }
-/** quiet: Auffrischen im Hintergrund, ohne Abdunkeln und nie mitten in einer Berührung */
+/** Ansicht öffnen. instead ersetzt den jetzigen Eintrag, statt einen neuen anzuhängen. */
+function visit(hash, instead) {
+  if (parse(hash).key === view.key) return;
+  const i = view.i + (instead ? 0 : 1);
+  for (const k of views.keys()) if (k >= i || k < i - 10) views.delete(k);
+  const v = makeView(i, hash, view.tab);
+  history[instead ? "replaceState" : "pushState"](entry(v), "", hash);
+  show(v);
+}
+addEventListener("popstate", () => {
+  const st = history.state, at = parse(location.hash);
+  if (st?.key === at.key) {
+    if (st.i === view.i && at.key === view.key) return;
+    const v = views.get(st.i);
+    show(v?.key === at.key ? v : makeView(st.i, location.hash, st.tab));
+  } else if (at.key !== view.key) { // Adresse von Hand geändert
+    const v = makeView(view.i + 1, location.hash, view.tab);
+    history.replaceState(entry(v), "");
+    show(v);
+  }
+});
+function back() {
+  if (going) return; // ein zweiter Tipp vor dem Wechsel darf keine zwei Schritte gehen
+  const v = view, up = () => v === view && visit("#/" + PARENT[v.page], true);
+  if (!v.i) return up();
+  going = setTimeout(() => { going = 0; up(); }, 1000);
+  history.back(); // iOS hat den Verlauf verworfen
+}
+/** Zeichnet die jetzige Ansicht neu. quiet: im Hintergrund, ohne Abdunkeln und nie mitten in einer Berührung */
 async function draw(quiet) {
   quiet = quiet === true;
-  const my = ++seq, { page, arg, key } = place(), fresh = key !== route;
-  if (!quiet) main.classList.add("busy");
-  chrome(fresh ? null : $("#title").textContent);
+  const v = view, my = ++v.turn, first = !v.at, base = basis();
+  const fill = (...kids) => v.el.replaceChildren(...kids.flat(9).filter(Boolean));
+  v.loading = true;
+  if (!quiet && !first) main.classList.add("busy");
   try {
-    const pages = { "": pageHome, charts: pageCharts, bot: () => pageBot(decodeURIComponent(arg)), markt: pageMarket, wert: () => pageWert(decodeURIComponent(arg)), settings: pageSettings };
-    const jump = state.draft, kids = await (pages[page] || pageHome)();
-    if (my !== seq || quiet && (touching || state.busy)) return;
+    const jump = state.draft, kids = await PAGES[v.page](decodeURIComponent(v.arg), v);
+    if (my !== v.turn || quiet && !first && (touching() || state.busy)) return;
     const y = scrollY;
-    main.replaceChildren(...kids.flat(9).filter(Boolean));
-    if (calm()) main.querySelectorAll(".head h1, .head .switch, .head + .bar-row > .switch").forEach((x) => x.remove()); // steht schon in der Leiste
+    if (!first) { // Historie und Nachrichten kommen etwas später, bis dahin darf die Seite nicht zusammenfallen und springen
+      v.el.style.minHeight = v.el.offsetHeight + "px";
+      setTimeout(() => (v.el.style.minHeight = ""), 4000);
+    }
+    fill(...kids);
+    if (calm()) v.el.querySelectorAll(".head h1, .head .switch, .head + .bar-row > .switch").forEach((x) => x.remove()); // steht schon in der Leiste
     $("#tip").hidden = true;
-    main.dataset.key = route = key;
-    scrollTo(0, fresh ? 0 : y);
-    if (page === "wert") $("#title").textContent = state.kind || "Aktie";
-    if (page === "settings" && jump) $("#variante").scrollIntoView();
-    lastData = Date.now();
+    Object.assign(v, { at: Date.now(), basis: base, version: status.version });
+    frame(v);
+    scrollTo(0, first ? v.y : y);
+    if (v.page === "settings" && jump) $("#variante").scrollIntoView();
   } catch (e) {
-    if (my !== seq) return;
-    if (e.status === 503) main.replaceChildren(h("div.empty", null, h("h2", null, "Gleich geht es los"), h("p", { style: "margin-top:6px" }, "Beim ersten Start werden echte Kurse geladen und alle Bots zurückgerechnet. Das dauert ein paar Minuten.")));
-    else if (e.status === 404 && page === "wert") main.replaceChildren(h("div.empty", null, "Für diesen Wert gibt es gerade keine Kurse."));
-    else if (e.status === 404 && page === "bot") main.replaceChildren(h("div.empty", null, "Diesen Bot gibt es noch nicht oder nicht mehr. ", h("a.more", { href: "#/charts" }, "Zu den Charts")));
-    else if (fresh || !main.children.length) main.replaceChildren(h("div.empty", null, e instanceof TypeError ? "Keine Verbindung zum Server. Neuer Versuch läuft." : e.message));
-    route = null;
-  } finally { if (my === seq) main.classList.remove("busy"); }
+    if (my !== v.turn || e instanceof Left) return;
+    if (e.status === 503) fill(h("div.empty", null, h("h2", null, "Gleich geht es los"), h("p", { style: "margin-top:6px" }, "Beim ersten Start werden echte Kurse geladen und alle Bots zurückgerechnet. Das dauert ein paar Minuten.")));
+    else if (e.status === 404 && v.page === "wert") fill(h("div.empty", null, "Für diesen Wert gibt es gerade keine Kurse."));
+    else if (e.status === 404 && v.page === "bot") fill(h("div.empty", null, "Diesen Bot gibt es noch nicht oder nicht mehr. ", h("a.more", { href: "#/charts" }, "Zu den Charts")));
+    else if (first) fill(h("div.empty", null, e instanceof TypeError ? "Keine Verbindung zum Server. Neuer Versuch läuft." : e.message));
+    if (e.status === 503 || e.status === 404) v.at = 0;
+  } finally { if (my === v.turn) { v.loading = false; main.classList.remove("busy"); } }
 }
 let timer;
 async function tick() {
   clearTimeout(timer);
   let busy = false;
   try {
-    const st = await api("status"), was = status, page = location.hash.split("/")[1] || "";
+    const st = await api("status"), was = status;
     status = st;
     busy = !["ok"].includes(st.phase);
     const b = $("#banner");
@@ -1003,25 +1047,40 @@ async function tick() {
     b.className = st.phase === "error" ? "err" : "";
     if (busy) b.replaceChildren(st.text, st.phase === "error" ? "" : h("div.bar", null, h("i", { style: `width:${st.pct}%` })));
     $("#nav .state").replaceChildren(h("span.dot" + (st.open ? ".live" : "")), st.open ? "Börse offen" : "Börse geschlossen", st.asof ? h("div", null, "Kurse von " + when(st.asof, true)) : "");
-    if (state.await && !busy && state.awaitFrom !== st.version) { const v = state.await; state.await = null; location.hash = botLink(v); }
-    else if (!state.busy && !touching && page !== "settings" && (was.version !== undefined && was.version !== st.version || was.ready !== st.ready && was.ready !== undefined || route === null && st.ready || st.open && Date.now() - lastData > 60000)) draw(route !== null);
+    if (state.await && !busy && state.awaitFrom !== st.version) {
+      const link = botLink(state.await);
+      state.await = null;
+      if (view.page === "settings") visit(link); else toast("Deine Variante ist fertig gerechnet");
+    } else if (!state.busy && !touching() && !view.loading && view.page !== "settings" && (was.version !== undefined && was.version !== st.version || was.ready !== st.ready && was.ready !== undefined || !view.at && st.ready || st.open && Date.now() - view.at > 60000)) draw(true);
+    else if (view.page === "settings" && !view.at && !view.loading) draw();
   } catch { busy = true; }
   timer = setTimeout(tick, busy ? 2000 : 10000);
 }
 $("#nav").append(h("div.brand", null, "Sim-Broker"), ...NAV.map(([p, i, t]) => h("a", { href: "#/" + p, "data-page": p }, icon(i), h("span", null, t))), h("div.state"));
 themeColor();
-const swapTo = (hash) => { swap = true; location.replace(hash); };
-$("#back").onclick = () => (spot.i > 0 ? history.back() : swapTo("#/" + DETAIL[place().page]));
-// Reiter ersetzen den Eintrag im Verlauf. Zurück führt so aus einer Unterseite heraus und nie quer durch die Reiter.
-$("#nav").addEventListener("click", (e) => {
-  const a = e.target.closest("a[data-page]");
-  if (!a || e.metaKey || e.ctrlKey) return;
+$("#back").onclick = back;
+document.addEventListener("click", (e) => {
+  const a = e.target.closest('a[href^="#/"]');
+  if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
   e.preventDefault();
-  if (place().key === a.dataset.page) scrollTo({ top: 0, behavior: "smooth" }); else swapTo(a.getAttribute("href"));
+  const own = a.closest("#nav") && a.dataset.page === view.tab && !(view.page in PARENT) && !view.arg;
+  if (own) scrollTo({ top: 0, behavior: "smooth" }); // der Reiter, auf dem man schon ist
+  else visit(a.dataset.page === "" ? homeLink() : a.getAttribute("href"));
 });
-for (const t of ["touchstart", "touchend", "touchcancel"]) document.addEventListener(t, (e) => { touching = e.touches.length > 0; }, { passive: true, capture: true });
+for (const t of ["touchstart", "touchmove"]) document.addEventListener(t, () => { touched = Date.now(); }, { passive: true, capture: true });
+for (const t of ["touchend", "touchcancel"]) document.addEventListener(t, (e) => { if (!e.touches.length) touched = 0; }, { passive: true, capture: true });
 narrow.addEventListener("change", () => draw());
-addEventListener("hashchange", go);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
-draw();
+{
+  const st = history.state, hash = location.hash.length > 2 ? location.hash : homeLink(), at = parse(hash);
+  let v;
+  if (st?.key === at.key) v = makeView(st.i, hash, st.tab); // neu geladen, der Verlauf besteht noch
+  else if (at.page in PARENT) { // direkt auf einer Unterseite gestartet: den Reiter darunterlegen, damit auch Wischen dorthin führt
+    const up = makeView(0, "#/" + PARENT[at.page]);
+    history.replaceState(entry(up), "", "#/" + up.page);
+    v = makeView(1, hash);
+    history.pushState(entry(v), "", hash);
+  } else { v = makeView(0, hash); history.replaceState(entry(v), "", hash); }
+  show(v);
+}
 tick();
