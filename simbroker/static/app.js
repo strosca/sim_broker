@@ -34,7 +34,7 @@ const when = (t, long) => new Date(t * 1000).toLocaleString("de-DE", long ? { ti
 const BUDGETS = [1000, 2000, 3000, 5000, 7500, 10000, 15000, 20000, 30000, 50000];
 const state = {
   budget: BUDGETS.includes(+localStorage.budget) ? +localStorage.budget : 10000,
-  lev: localStorage.hebel === "1", period: "all", metric: "ret", cat: "", cmp: "1", view: "list", find: "", win: null, busy: false,
+  lev: localStorage.hebel === "1", home: localStorage.home, period: "all", metric: "ret", cat: "", cmp: "1", view: "list", find: "", win: null, busy: false,
 };
 /** Das ruhige Handy-Design: nur auf schmalen Bildschirmen und in den Einstellungen abschaltbar */
 const narrow = matchMedia("(max-width:820px)");
@@ -132,7 +132,7 @@ const hue = (t) => [...t].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
 const valLink = (sym) => "#/wert/" + encodeURIComponent(sym);
 /** Logo des Werts. Bis es da ist, oder wenn es keins gibt, stehen dort die Anfangsbuchstaben. */
 const badge = (x) => h("span.ava", { style: `--h:${hue(x.name)}`, "aria-hidden": "true" }, x.name.replace(/[^\p{L}\p{N} ]/gu, "").slice(0, 2),
-  x.sym && h("img", { src: "/api/logo?sym=" + encodeURIComponent(x.sym), alt: "", loading: "lazy", onload: (e) => e.target.parentNode.classList.add("has"), onerror: (e) => e.target.remove() }));
+  x.sym && h("img", { src: "/api/logo?v=2&sym=" + encodeURIComponent(x.sym), alt: "", loading: "lazy", decoding: "async", onload: (e) => e.target.parentNode.classList.add("has"), onerror: (e) => e.target.remove() }));
 const valName = (x) => h("a.val", { href: valLink(x.sym) }, x.name);
 const symLine = (x, right, lead) => h("a.line", { href: valLink(x.sym) }, lead, badge(x), h("div.grow", null, h("div.cut", { style: "font-weight:600" }, x.name), h("div.small.dim.cut", null, x.note || x.sym)), right);
 /** Herz zum Merken: Favoriten stehen auf der Übersicht ganz vorn */
@@ -312,13 +312,13 @@ function oldIcon() {
 async function calmHome(d, L) {
   const x = homeCards(d), look = h("div", null, glance(L));
   return [h("div.stack", null, oldIcon(),
-    h("div.lead-top", null, budgetPick()),
+    h("div.lead-top", null, homeTabs(), budgetPick()),
     carousel(d, (t) => look.replaceChildren(glance(t))),
     !d.tiles.some((t) => t.fav) && h("p.small.dim.hint", null, "Tippe bei einem Bot auf das Herz. Er steht dann hier vorn, und du wischst zwischen deinen Favoriten."),
     state.lev && L.lev === 1 && d.best_lev && h("a.card.line", { href: botLink(d.best_lev.vid) }, h("div.grow", null, h("div.small.dim", null, `Bester Hebel-Bot, Platz ${d.best_lev.rank}`), h("div.cut", null, `${d.best_lev.name} ${d.best_lev.lev}×`)), h("b." + tone(d.best_lev.ret), null, pct(d.best_lev.ret))),
     look,
     h("section.card", null, h("div.title-row", null, h("h2", null, "Top 5"), h("a.more", { href: "#/charts" }, "Alle Bots")), d.top.slice(0, 5).map(rankRow)),
-    foldCard(x.consensus), foldCard(x.context), foldCard(x.risers || null), foldCard(x.recent))];
+    foldCard(x.context), foldCard(x.risers || null), foldCard(x.recent))];
 }
 /** Ein Reiter nach dem anderen statt drei Listen untereinander */
 function glance(d) {
@@ -339,14 +339,16 @@ function glance(d) {
   return h("section.card", null, h("h2", null, "Jetzt im Blick"), bar, list);
 }
 const budgetPick = () => h("label.budget", null, "Startbudget ", h("select", { onchange: (e) => { save("budget", +e.target.value); draw(); } }, BUDGETS.map((b) => h("option", { value: String(b), selected: b === state.budget }, eur(b, 0)))));
+const homeTabs = () => chips([["bots", "Bots"], ["ideas", "Ideen"]], state.home || "bots", (v) => { save("home", v); draw(); scrollTo(0, 0); }, true);
 async function pageHome() {
+  if (state.home === "ideas") return pageIdeas();
   const d = await api(`overview?budget=${state.budget}&lev=${+state.lev}` + (calm() ? "&days=" + RANGES.find((r) => r[0] === (state.homeRange || "max"))[2] : ""));
   state.tile = Math.min(state.tile || 0, d.tiles.length - 1);
   const L = d.tiles[state.tile];
   if (calm()) return calmHome(d, L);
   const x = homeCards(d);
   return [
-    h("div.head", null, h("h1", null, "Übersicht"), levToggle()),
+    h("div.head", null, h("h1", null, "Übersicht"), homeTabs(), levToggle()),
     h("div.bar-row", null, budgetChips()),
     h("section.hero", null,
       h("div", { style: "min-width:0" },
@@ -362,6 +364,61 @@ async function pageHome() {
       h("div.stack", null, x.consensus, x.context, x.risers)),
     x.recent,
   ];
+}
+
+// ---------------------------------------------------------------- Ideen
+const BACK = { breit: "Breiter Rückhalt", mittel: "Mittlerer Rückhalt", schmal: "Schmaler Rückhalt" };
+const many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
+const EXIT = { stop: "Verkauf unter", target: "Verkauf bei", rule: "Kein fester Kurs" };
+/** Gründe, Einstieg und Ausstieg der Bots zu einem Wert */
+const exitRule = (e) => h("div.rule", null, h("p", null, `${e.bots.length === 1 ? "Ein Bot verkauft" : many(e.bots.length, "Bot", "Bots") + " verkaufen"}, ${e.kind === "rule" ? e.text : "das heißt: " + e.text}.`),
+  e.bots.map((b) => h("a.small.bot", { href: botLink(b.vid) }, h("span.cut", null, b.name), e.top && h("span." + (b.leaving ? "down" : "dim"), null, b.place ? `Platz ${b.place}${b.leaving ? `, bräuchte ${e.top}` : ""}` : "fällt gerade raus"))));
+function ideaBody(x) {
+  const away = (d) => h("span.dim", null, ` (${pct(d)})`);
+  return h("div.idea", null,
+    x.reasons.length > 0 && [h("h3", null, "Warum sie ihn halten"), x.reasons.map((q) => h("p", null, h("b", null, q.kind), h("span.dim", null, ` · ${many(q.bots, "Bot", "Bots")}`), h("br"), q.why.join("; ")))],
+    h("h3", null, "Was dafür und dagegen spricht"),
+    h("ul.pc", null, x.pro.map((t) => h("li.pro", null, t)), x.con.map((t) => h("li.con", null, t))),
+    x.entry != null && [h("h3", null, "Einstieg der Bots"), h("p", null, "Im Schnitt bei ", h("b", null, eur(x.entry)), x.since ? `, gehalten seit etwa ${when(x.since)}` : "", `. Sie stecken im Mittel ${N0.format(x.weight * 100)} % ihres Geldes hinein.`)],
+    h("h3", null, "Wann sie verkaufen"),
+    x.exits.filter((e) => e.px != null).map((e) => h("div.exit", null, h("div", null, h("b", null, EXIT[e.kind] + " "), h("b", null, eur(e.px)), away(e.dist)), exitRule(e))),
+    x.exits.some((e) => e.px == null) && h("div.exit", null, h("b", null, "Ohne festen Kurs"), x.exits.filter((e) => e.px == null).map(exitRule)),
+    x.guard && h("div.exit.own", null, h("div", null, h("b", null, "Stop nach Schwankung "), h("b", null, eur(x.guard.px)), away(x.guard.dist)),
+      h("p", null, "Aus den Kursen berechnet, keine Regel der Bots: höchster Schlusskurs der letzten 22 Tage minus drei übliche Tagesspannen. Darunter wäre der Rückgang größer als das normale Auf und Ab.")));
+}
+function ideaCard(x) {
+  const box = h("details.card.fold.pick", { open: state.idea === x.sym }, h("summary", null, badge(x), h("div.grow", null, h("div.cut", { style: "font-weight:600" }, x.name), h("div.small.dim.cut", null, `${x.bots ? many(x.bots, "Bot", "Bots") : "Kauf geplant"} · ${x.kinds ? many(x.kinds, "Strategieart", "Strategiearten") : "nur nachgemacht"}`)),
+    h("div.num", null, h("div", null, eur(x.px)), h("div.small." + tone(x.day), null, pct(x.day)))));
+  const fillIn = () => { if (box.open && box.children.length < 2) box.append(h("div.fold-body", null, ideaBody(x), h("a.more", { href: valLink(x.sym) }, "Kurs, Nachrichten und Kennzahlen"))); };
+  box.addEventListener("toggle", () => { fillIn(); if (box.open) state.idea = x.sym; else if (state.idea === x.sym) state.idea = null; });
+  fillIn();
+  return box;
+}
+/** Rückschau: Was wurde aus den Ideen der vergangenen Wochen? */
+function recordCard(d) {
+  const r = d.record.broad || d.record.some;
+  if (!r) return h("section.card", null, h("h2", null, "Wie gut waren solche Ideen?"), h("p.dim", null, "Dafür gibt es noch zu wenig Verlauf."));
+  const row = (t, v, strong) => h("div.line", null, h("div.grow", null, t), h("b.num." + tone(v), { class: strong ? "" : "soft" }, pct(v)));
+  return h("section.card", null, h("h2", null, "Wie gut waren solche Ideen?"),
+    h("p.dim.small", null, `Durchschnitt ${d.ahead} Handelstage nach der Idee, aus ${r.weeks} Wochen und ${r.n} Fällen${d.record.broad ? " mit breitem Rückhalt" : ""}`),
+    row(d.record.broad ? "Werte mit breitem Rückhalt" : "Werte von mindestens 3 der Top 10", r.mean, true), row("Alle Aktien der Liste", r.all), row("MSCI World", r.bench),
+    h("p", { style: "margin-top:8px" }, `${N0.format(r.beat * 100)} von 100 liefen besser als der MSCI World. `, r.mean > r.bench && r.beat < 0.55 ? "Der Vorsprung kommt also von wenigen großen Gewinnern, nicht von einer hohen Trefferquote. " : "", `Das schwächste Zehntel lag bei ${pct(r.low)} oder darunter, das stärkste bei ${pct(r.high)} oder darüber.`),
+    fold("So ist das gerechnet", [h("p.dim", null, "Für jede Woche des letzten Jahres habe ich die damalige Top 10 bestimmt, nur mit dem Wissen von damals. Gekauft wird gedanklich am Tag danach, ohne Gebühren. Die Zeiträume überlappen sich, und ein einziges Jahr sagt wenig über andere Marktphasen. Die Aktienliste ist die von heute. Firmen, die bis heute groß geworden sind, sind darin überzählig, deshalb zählt vor allem der Abstand zur Zeile „Alle Aktien der Liste“.")], false, "record"));
+}
+async function pageIdeas() {
+  const d = await api(`ideas?budget=${state.budget}&lev=${+state.lev}`), main = d.ideas.filter((x) => x.back !== "schmal"), rest = d.ideas.filter((x) => x.back === "schmal");
+  const group = (key) => { const l = main.filter((x) => x.back === key); return l.length > 0 && [h("h2.sep", null, BACK[key]), l.map(ideaCard)]; };
+  const top = calm() ? [h("div.lead-top", null, homeTabs(), budgetPick())] : [h("div.head", null, h("h1", null, "Übersicht"), homeTabs(), levToggle()), h("div.bar-row", null, budgetChips())];
+  return [...(calm() ? [] : top), h("div.stack.narrow", null, calm() && top,
+    h("section.card", null, h("h2", null, "Darauf setzen die Top 10"),
+      h("p", null, `Die zehn besten Bots nutzen ${many(d.kinds, "eigenständige Strategieart", "eigenständige Strategiearten")}${d.copies ? `, ${d.copies === 1 ? "einer macht" : d.copies + " machen"} nur andere nach` : ""}. Je mehr verschiedene Arten auf denselben Wert kommen, desto breiter der Rückhalt.`),
+      d.record.broad && h("p", { style: "margin-top:8px" }, "Breit gestützte Werte lagen bisher nach ", `${d.ahead} Handelstagen im Schnitt bei `, h("b." + tone(d.record.broad.mean), null, pct(d.record.broad.mean)), `, der MSCI World bei ${pct(d.record.broad.bench)}. Besser als er waren ${d.record.broad.beat < 0.6 ? "aber nur " : ""}${N0.format(d.record.broad.beat * 100)} von 100.`),
+      fold("So liest du das", [h("p.dim", null, "Breit heißt: mindestens 4 Bots aus 3 Strategiearten. Mittel: mindestens 2 Bots aus 2 Arten. Alles andere ist schmal."), h("p.dim", { style: "margin-top:6px" }, "Die Bots kaufen und verkaufen ohne Limit zur Eröffnung der nächsten Stunde oder des nächsten Tages. Die Verkaufskurse stammen aus ihren Regeln und ändern sich mit jeder neuen Kerze.")], false, "howto")),
+    group("breit"), group("mittel"), !main.length && h("p.dim.hint", null, "Gerade sind sich die Bots bei keinem Wert einig."),
+    rest.length > 0 && fold(`${BACK.schmal}: ${many(rest.length, "Wert", "Werte")}`, h("div.stack", null, rest.map(ideaCard)), false, "narrow"),
+    recordCard(d),
+    d.sold.length > 0 && h("section.card", null, h("h2", null, "Zuletzt verkauft"), h("p.dim.small", null, "In den letzten fünf Handelstagen ganz ausgestiegen"),
+      d.sold.map((x) => symLine({ ...x, note: `${many(x.bots, "Bot", "Bots")}, ${when(x.ts)} zu ${eur(x.px)}` }, h("div.num", null, h("div", null, eur(x.now)), h("div.small." + tone(x.now / x.px - 1), null, pct(x.now / x.px - 1) + " seitdem"))))))];
 }
 
 const PERIODS = [["all", "Gesamt"], ["live", "Live"], ["1d", "1T"], ["1w", "1W"], ["1m", "1M"], ["3m", "3M"], ["6m", "6M"]];
@@ -664,6 +721,7 @@ async function pageWert(sym) {
     box.replaceChildren(h("div.delta." + tone(v.at(-1) - v[0]), null, pct(v.at(-1) / v[0] - 1), h("span.small.dim", null, ` seit ${when(p.ts[0])}`)), lineChart(p.ts, [{ name: "Kurs", vals: v, color: "var(--accent)", area: true }], { height: 170, bare: true, base: v[0] }));
     quick.replaceChildren(chips([...RANGES.slice(0, 4), ["1y", "1J"], RANGES[4]].map((x) => [x[0], x[1]]), r, (x) => paint(x).catch((e) => toast(e.message)), true));
   };
+  state.kind = d.kind.replace("Aktien-", "");
   RANGES.some((x) => x[0] === "1y") || RANGES.push(["1y", "1J", 365]);
   await paint(state.priceRange || "6m");
   api("news?sym=" + encodeURIComponent(sym)).then((list) => list.length && news.replaceChildren(h("section.card", null, h("h2", null, "Nachrichten"), list.map((x) => h("a.line", { href: x.link, target: "_blank", rel: "noopener noreferrer" }, h("div.grow", null, h("div", null, x.title), h("div.small.dim", null, `${x.source}, ${when(x.ts, true)}`))))))).catch(() => {});
@@ -671,7 +729,8 @@ async function pageWert(sym) {
   return [h("div.stack.narrow", null,
     h("section.card.lead", null, h("div.firm", null, badge(d), h("div", { style: "min-width:0" }, h("h2.cut", null, d.name), h("div.small.dim", null, `${d.kind} · ${d.sym}`))), h("div.big", null, eur(d.px)), box, quick),
     d.text && h("section.card", null, h("h2", null, "Kurz erklärt"), h("p", null, d.text), d.site && h("a.more", { href: "https://" + d.site, target: "_blank", rel: "noopener noreferrer", style: "display:inline-block;margin-top:8px" }, d.site)),
-    h("section.card", null, h("h2", null, "Kennzahlen"), h("dl.stats", null, stat("Heute", pct(d.day), tone(d.day)), stat("1 Monat", pct(d.month), tone(d.month)), stat("1 Jahr", pct(d.year), tone(d.year)), stat("Schwankung im Jahr", d.vol == null ? "–" : N0.format(d.vol * 100) + " %"), stat("Jahreshoch", eur(d.high)), stat("Jahrestief", eur(d.low)))),
+    h("section.card", null, h("h2", null, "Kennzahlen"), h("dl.stats", null, stat(d.today ? "Heute" : `Am ${when(d.day_ts)}`, pct(d.day), tone(d.day)), stat("1 Monat", pct(d.month), tone(d.month)), stat("1 Jahr", pct(d.year), tone(d.year)), stat("Schwankung im Jahr", d.vol == null ? "–" : N0.format(d.vol * 100) + " %"), stat("Jahreshoch", eur(d.high)), stat("Jahrestief", eur(d.low)))),
+    d.idea && foldCard(h("section", null, h("h2", null, "Was die Top 10 hier tun"), ideaBody(d.idea)), false, "idea"),
     news,
     h("section.card", null, h("h2", null, "Diese Bots halten ihn"), d.holders.length ? [h("p.small.dim", null, `${d.holders.length} Bots mit ${eur(state.budget, 0)} Startbudget`), d.holders.slice(0, 8).map((x) => h("a.line", { href: botLink(x.vid) }, h("div.grow", null, h("div.cut", null, x.name, " ", tag(x)), h("div.small.dim", null, `Platz ${x.rank}, ${N0.format(x.weight * 100)} % seines Geldes`)), h("b." + tone(x.ret), null, pct(x.ret))))] : h("p.dim", null, `Gerade hält kein Bot mit ${eur(state.budget, 0)} Startbudget diesen Wert.`)))];
 }
@@ -759,7 +818,7 @@ function ask(text, fn) {
 async function pageMarket() {
   const rows = await api("markets"), body = h("tbody");
   let sort = "day", dir = -1;
-  const cols = [["name", "Wert"], ["px", "Kurs"], ["day", "Heute"], ["month", "1 Monat"], ["year", "1 Jahr"], ["holders", "Strategien"]];
+  const cols = [["name", "Wert"], ["px", "Kurs"], ["day", "Tag"], ["month", "1 Monat"], ["year", "1 Jahr"], ["holders", "Strategien"]];
   let needle = "";
   const fill = () => body.replaceChildren(...rows.filter((x) => (x.name + " " + x.sym).toLowerCase().includes(needle)).sort((a, b) => dir * (sort === "name" ? b.name.localeCompare(a.name) : (a[sort] ?? -1e9) - (b[sort] ?? -1e9))).map((x) => h("tr", null, h("td", null, h("a.name-row", { href: valLink(x.sym) }, badge(x), h("span", null, h("b.wrap", null, x.name), h("div.small.dim", null, x.kind)))), h("td.num", null, eur(x.px)), h("td.num." + tone(x.day), null, pct(x.day)), h("td.num." + tone(x.month), null, pct(x.month)), h("td.num." + tone(x.year), null, pct(x.year)), h("td.num", { title: "Strategien, die diesen Wert gerade halten" }, `${x.holders} von ${x.bots}`), h("td.desk", null, spark(x.spark.filter((v) => v != null))))));
   fill();
@@ -863,22 +922,63 @@ async function pageSettings() {
 
 // ---------------------------------------------------------------- Ablauf
 const themeColor = () => $("meta[name=theme-color]").setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--bg").trim());
-let steps = 0, seq = 0, route = null, status = {}, lastData = 0;
-async function draw() {
-  const my = ++seq, [, page = "", arg = ""] = location.hash.split("/"), key = page + arg, fresh = key !== route;
-  document.querySelectorAll("#nav a").forEach((a) => { const on = a.dataset.page === page || (page === "bot" && a.dataset.page === "charts") || (page === "wert" && a.dataset.page === "markt"); a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
-  main.classList.add("busy");
-  $("#title").textContent = page === "bot" ? "Bot" : page === "wert" ? "Wert" : (NAV.find((x) => x[0] === page) || NAV[0])[2];
-  $("#back").hidden = !["bot", "wert"].includes(page);
+let seq = 0, route = null, status = {}, lastData = 0, touching = false;
+// Jeder Eintrag im Verlauf kennt seine Nummer und den Reiter, aus dem er stammt. So ist Zurück immer eindeutig.
+history.scrollRestoration = "manual";
+const place = () => { const [, page = "", arg = ""] = location.hash.split("/"); return { page, arg, key: page + arg }; };
+const DETAIL = { bot: "charts", wert: "markt" }; // Unterseite und ihr Reiter, falls man direkt auf ihr startet
+let swap = false, kept = new Map(), spot = history.state?.i != null ? history.state : { i: 0, tab: DETAIL[place().page] ?? place().page };
+history.replaceState(spot, "");
+/** Leiste oben und unten auf die Seite einstellen */
+function chrome(title) {
+  const { page } = place();
+  document.querySelectorAll("#nav a").forEach((a) => { const on = a.dataset.page === spot.tab; a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
+  $("#title").textContent = title || (page === "bot" ? "Bot" : page === "wert" ? "Aktie" : (NAV.find((x) => x[0] === page) || NAV[0])[2]);
+  $("#back").hidden = !(page in DETAIL);
   $("#slot").replaceChildren(...(["", "charts"].includes(page) ? [levToggle()] : []));
+}
+/** Seitenwechsel. Zurück zeigt die vorige Seite sofort samt Scrollposition, ohne auf den Server zu warten. */
+function go() {
+  const { page, key } = place(), known = history.state?.i != null, sig = () => [state.budget, state.lev, document.documentElement.dataset.design, narrow.matches].join();
+  if (route !== null && main.dataset.key === route) kept.set(spot.i, { key: route, nodes: [...main.childNodes], y: scrollY, win: state.win, at: lastData, sig: sig(), version: status.version, title: $("#title").textContent });
+  if (known) spot = history.state;
+  else {
+    spot = { i: swap ? spot.i : spot.i + 1, tab: page in DETAIL ? spot.tab : page };
+    history.replaceState(spot, "");
+    for (const i of kept.keys()) if (i >= spot.i || i < spot.i - 8) kept.delete(i);
+  }
+  swap = false;
+  $("#tip").hidden = true;
+  const old = known && kept.get(spot.i);
+  if (!old || old.key !== key) return draw();
+  seq++;
+  state.win = old.win;
+  state.busy = false;
+  main.replaceChildren(...old.nodes);
+  main.classList.remove("busy");
+  main.dataset.key = route = key;
+  lastData = old.at;
+  chrome(old.title);
+  scrollTo(0, old.y);
+  if (old.sig !== sig() || old.version !== status.version || Date.now() - old.at > 60000) setTimeout(() => route === key && draw(true), 400); // erst die Wischgeste ausklingen lassen
+}
+/** quiet: Auffrischen im Hintergrund, ohne Abdunkeln und nie mitten in einer Berührung */
+async function draw(quiet) {
+  quiet = quiet === true;
+  const my = ++seq, { page, arg, key } = place(), fresh = key !== route;
+  if (!quiet) main.classList.add("busy");
+  chrome(fresh ? null : $("#title").textContent);
   try {
     const pages = { "": pageHome, charts: pageCharts, bot: () => pageBot(decodeURIComponent(arg)), markt: pageMarket, wert: () => pageWert(decodeURIComponent(arg)), settings: pageSettings };
     const jump = state.draft, kids = await (pages[page] || pageHome)();
-    if (my !== seq) return;
+    if (my !== seq || quiet && (touching || state.busy)) return;
+    const y = scrollY;
     main.replaceChildren(...kids.flat(9).filter(Boolean));
     if (calm()) main.querySelectorAll(".head h1, .head .switch, .head + .bar-row > .switch").forEach((x) => x.remove()); // steht schon in der Leiste
     $("#tip").hidden = true;
-    if (fresh) { scrollTo(0, 0); route = key; steps++; }
+    main.dataset.key = route = key;
+    scrollTo(0, fresh ? 0 : y);
+    if (page === "wert") $("#title").textContent = state.kind || "Aktie";
     if (page === "settings" && jump) $("#variante").scrollIntoView();
     lastData = Date.now();
   } catch (e) {
@@ -904,15 +1004,24 @@ async function tick() {
     if (busy) b.replaceChildren(st.text, st.phase === "error" ? "" : h("div.bar", null, h("i", { style: `width:${st.pct}%` })));
     $("#nav .state").replaceChildren(h("span.dot" + (st.open ? ".live" : "")), st.open ? "Börse offen" : "Börse geschlossen", st.asof ? h("div", null, "Kurse von " + when(st.asof, true)) : "");
     if (state.await && !busy && state.awaitFrom !== st.version) { const v = state.await; state.await = null; location.hash = botLink(v); }
-    else if (!state.busy && page !== "settings" && (was.version !== undefined && was.version !== st.version || was.ready !== st.ready && was.ready !== undefined || route === null && st.ready || st.open && Date.now() - lastData > 60000)) draw();
+    else if (!state.busy && !touching && page !== "settings" && (was.version !== undefined && was.version !== st.version || was.ready !== st.ready && was.ready !== undefined || route === null && st.ready || st.open && Date.now() - lastData > 60000)) draw(route !== null);
   } catch { busy = true; }
   timer = setTimeout(tick, busy ? 2000 : 10000);
 }
 $("#nav").append(h("div.brand", null, "Sim-Broker"), ...NAV.map(([p, i, t]) => h("a", { href: "#/" + p, "data-page": p }, icon(i), h("span", null, t))), h("div.state"));
 themeColor();
-$("#back").onclick = () => (steps > 1 ? history.back() : (location.hash = "#/charts"));
-narrow.addEventListener("change", draw);
-addEventListener("hashchange", draw);
+const swapTo = (hash) => { swap = true; location.replace(hash); };
+$("#back").onclick = () => (spot.i > 0 ? history.back() : swapTo("#/" + DETAIL[place().page]));
+// Reiter ersetzen den Eintrag im Verlauf. Zurück führt so aus einer Unterseite heraus und nie quer durch die Reiter.
+$("#nav").addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-page]");
+  if (!a || e.metaKey || e.ctrlKey) return;
+  e.preventDefault();
+  if (place().key === a.dataset.page) scrollTo({ top: 0, behavior: "smooth" }); else swapTo(a.getAttribute("href"));
+});
+for (const t of ["touchstart", "touchend", "touchcancel"]) document.addEventListener(t, (e) => { touching = e.touches.length > 0; }, { passive: true, capture: true });
+narrow.addEventListener("change", () => draw());
+addEventListener("hashchange", go);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
 draw();
 tick();

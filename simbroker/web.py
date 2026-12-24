@@ -101,6 +101,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Ungültiger Filter")
             if what == "overview":
                 out = s.overview(budget, lev, int(a["days"]) if a.get("days") else None)
+            elif what == "ideas":
+                out = s.ideas(budget, lev)
             elif what == "ranking":
                 out = s.ranking(budget, period, metric, lev, a.get("cat") or None, 5 if a.get("cmp") == "5" else 1,
                                 int(a.get("risk", 7)), a.get("beat") == "1")
