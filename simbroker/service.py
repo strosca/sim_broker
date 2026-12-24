@@ -15,6 +15,7 @@ from . import push
 from . import explain, risk
 from .about import About
 from .company import ABOUT
+from .fine import SPAN, Grid
 from .engine import Book, Exchange, plan, replay
 from .market import DELAY, HOUR, Feed, Market, Refused, at, bar_done, day_of, last_done, local, market_open
 from .store import Store, pack, unpack
@@ -169,11 +170,14 @@ class Service:
                 while self.jobs:
                     self.jobs.pop(0)()
                     first = first or self.m is None
-                due_bar = now >= self.next_done(last_poll)
+                due_bar, polled = now >= self.next_done(last_poll), False
                 if first or retry or due_bar or (market_open(now) and now - last_poll >= POLL):
                     last_poll = now
                     with self.work:
                         self.cycle(now, loud=self.m is None)
+                    polled = True
+                if self.m is not None and (polled and not due_bar or not market_open(now)):
+                    self.refine(now)
                     first, retry = self.m is None, False
                     if first:
                         time.sleep(30)
@@ -246,11 +250,14 @@ class Service:
             self.step(now, loud)
         self.say("ok", "Aktuell", 100)
 
+    def refine(self, now):
+        """5-Minuten-Kurse nachladen. Im Handel ersetzt das zwischen zwei Stundenkerzen deren Abruf, kostet also nichts extra."""
+        since = now - POLL * 0.9 if market_open(now) else last_done(now)
+        self.feed.refresh_fine(list(self.info()), since, lambda: self.jobs or time.time() >= self.next_done(now))
+
     def since(self, now):
         """Was seit diesem Zeitpunkt geladen wurde, ist noch frisch genug."""
-        if not market_open(now):
-            return last_done(now)
-        return max(last_done(now), now - POLL * 0.9) if self.store.get("cursor") else now - 7200
+        return last_done(now) if self.store.get("cursor") or not market_open(now) else now - 7200
 
     def widen(self, syms, now):
         """Nach einer Erweiterung der Werteliste neu rechnen, solange kaum Live-Ergebnisse da sind.
@@ -567,6 +574,83 @@ class Service:
                 "budgets": [{"budget": x, "ret": num(now[i, k] / x - 1)} for k, x in enumerate(BUDGETS)],
                 "profile": self.profile(i, b, look["held"]), **look}
 
+    def fine(self, vids, b, a, z, now=None):
+        """Verläufe mehrerer Bots zwischen den Kerzen a und z in 5-Minuten-Schritten.
+
+        Liefert (Zeiten, Lage auf der Stundenachse, Verläufe). now: aktuelles Kapital, wenn der Verlauf bis jetzt reicht.
+        """
+        m = self.m
+        first, last = (int(np.searchsorted(m.ts, self.ts[k], "right")) - 1 for k in (a, z))
+        g = Grid(self.store, m, first, last)
+        pos = np.searchsorted(self.ts, m.ts, "right") - 1  # Kerze in den Kursen -> Kerze im Kapitalverlauf
+        ts, x = np.append(self.ts[a], g.ts), np.append(0, pos[g.row] + g.tail - a - 1 + g.share)
+        x = np.maximum.accumulate(np.maximum(x, 0))
+        out = []
+        for vid in vids:
+            i = self.index(vid)
+            rows = self.store.q("SELECT ts, sym, side, qty FROM trades WHERE vid=? AND b=? AND ts>?", (vid, b, int(self.ts[a])))
+            eq = self.eq[i, b].astype(float)
+            v = g.equity(m, eq[np.maximum(pos, 0)], self.book.qty[i, b], [(t, m.col[s], q if side == "B" else -q) for t, s, side, q in rows if s in m.col])
+            out.append(np.append(eq[a], v))
+        if now is not None:
+            t = max([int(ts[-1])] + [q[1] for q in list(self.feed.quotes.values())])
+            if x[-1] <= z - a:  # noch nichts nach der letzten fertigen Stunde
+                ts, x, out = np.append(ts, t), np.append(x, z - a + 1.0), [np.append(v, 0) for v in out]
+            ts[-1] = t
+            for v, vid in zip(out, vids):
+                v[-1] = now[self.index(vid), b]
+        return ts, x, out
+
+    def curves(self, vids, budget, start=0, end=None, limit=1200):
+        """Verläufe so fein wie sinnvoll: bis rund einen Monat in 5-Minuten-Schritten, darüber stündlich."""
+        b, now = BUDGETS.index(budget), self.current() if end is None else None
+        a = max(0, int(np.searchsorted(self.ts, start, "right")) - 1)
+        z = len(self.ts) - 1 if end is None else int(np.searchsorted(self.ts, end, "right")) - 1
+        if z < a:
+            raise ValueError("Der Zeitraum ist leer")
+        if self.ts[z] - self.ts[a] <= SPAN:
+            ts, x, out = self.fine(vids, b, a, z, now)
+        else:
+            ts, x = self.ts[a:z + 1], np.arange(z - a + 1.0)
+            out = [self.eq[self.index(v), b, a:z + 1].astype(float) for v in vids]
+            if now is not None:
+                ts, x = np.append(ts, max(int(ts[-1]) + HOUR, *(q[1] for q in list(self.feed.quotes.values())), 0)), np.append(x, z - a + 1.0)
+                out = [np.append(v, now[self.index(k), b]) for v, k in zip(out, vids)]
+        keep = np.arange(len(ts))[::-1][::max(1, -(-len(ts) // limit))][::-1]  # vom Ende her, damit der letzte Stand dabei ist
+        if keep[0]:
+            keep = np.append(0, keep)
+        return {"ts": ts[keep].tolist(), "x": [round(float(v), 3) for v in x[keep]], "vals": [[num(v) for v in y[keep]] for y in out]}
+
+    def curve(self, vid, budget, start=0, end=None):
+        """Verlauf eines Bots neben dem MSCI World für den Graphen auf seiner Seite."""
+        vids = [vid] + ([BENCH] if vid != BENCH and any(v.vid == BENCH for v in self.vs) else [])
+        c = self.curves(vids, budget, start, end)
+        return {"ts": c["ts"], "x": c["x"], "eq": c["vals"][0], "bench": c["vals"][1] if len(vids) > 1 else None}
+
+    def price(self, sym, days):
+        """Kursverlauf eines Werts, je nach Zeitraum in 5 Minuten, Stunden oder Tagen."""
+        m, px = self.m, self.prices()
+        j = m.col[sym]
+        seen = np.flatnonzero(m.valid[:, j])
+        stamp = max(int(m.ts[-1]), self.feed.quotes.get(sym, (0, 0))[1])
+        if days <= 32:
+            first = max(0, int(np.searchsorted(m.ts, m.ts[-1] - days * 86400, "right")) - 1)
+            g = Grid(self.store, m, first, len(m.ts) - 1)
+            ts, v = np.append(m.ts[first], g.ts), np.append(m.C[first, j], m.C[g.row, j] * (1 + g.gap[:, j]))
+        elif days <= 200:
+            seen = seen[m.ts[seen] >= m.ts[-1] - days * 86400]
+            ts, v = m.ts[seen], m.C[seen, j]
+        else:
+            ok = np.isfinite(m.dC[:, j]) & (m.days >= m.days[-1] - days)
+            ts, v = np.array([at(int(d), 17, 35) for d in m.days[ok]]), m.dC[ok, j]
+        ts, v = np.array(ts), np.array(v, float)
+        if stamp > ts[-1]:
+            ts, v = np.append(ts, stamp), np.append(v, px[j])
+        v[-1] = px[j]
+        step = max(1, -(-len(ts) // 1200))
+        keep = np.arange(len(ts))[::-1][::step][::-1]
+        return {"ts": ts[keep].tolist(), "vals": [num(x) for x in v[keep]]}
+
     def period(self, vid, budget, start=0, end=None):
         """Was in einem Zeitraum Gewinn oder Verlust gebracht hat, aufgeteilt nach Werten.
 
@@ -661,7 +745,7 @@ class Service:
         return {"total": total, "rows": [dict(ts=t, sym=s, name=names.get(s, s), side=sd, qty=num(q, 6), px=num(p), fee=f, pnl=num(pl), reason=r, live=bool(t > live))
                                          for t, s, sd, q, p, f, pl, r in rows]}
 
-    def overview(self, budget, lev=True):
+    def overview(self, budget, lev=True, days=None):
         b = BUDGETS.index(budget)
         rk = self.ranking(budget, lev=lev)
         bots, held = rk, self.ranking(budget, cat="Vergleich")
@@ -693,7 +777,11 @@ class Service:
         shown = {x["vid"]: x for x in rk}
         favs = [tile(shown.get(v) or {**places[v], "rank": None, "prev": None}, True) for v in self.cfg["favs"] if v in places]
         best = [tile(top10[0], False)] if top10[0]["vid"] not in self.cfg["favs"] else []
-        return {"tiles": favs + best, "curve_ts": self.ts[self.day_idx].tolist(), "bench_curve": line(self.index(BENCH)) if bench else None,
+        tiles, bench_curve = favs + best, line(self.index(BENCH)) if bench else None
+        if days:  # Kacheln zeigen nur den gewählten Zeitraum, dafür so fein wie möglich
+            c = self.curves([x["vid"] for x in tiles] + [BENCH] * bool(bench), budget, int(self.ts[-1]) - days * 86400, limit=700)["vals"]
+            tiles, bench_curve = [{**x, "curve": v} for x, v in zip(tiles, c)], c[-1] if bench else None
+        return {"tiles": tiles, "curve_ts": self.ts[self.day_idx].tolist(), "bench_curve": bench_curve,
                 "best_lev": next((x for x in bots if x["lev"] > 1), None), "top": top10, "consensus": cons, "bench": bench, "follow": foll,
                 "risers": [x for x in movers[:5] if x["rank"] < x["prev"]],
                 "recent": [dict(vid=v, bot=titles[v][0], rank=titles[v][1], ts=t, sym=s, name=names.get(s, s), side=sd, value=num(a), pnl=num(p)) for v, t, s, sd, a, p in recent],
@@ -749,8 +837,7 @@ class Service:
         kinds = {"stock": "Aktie", "etf": "Aktien-ETF", "safe": "Sicherer Hafen"}
         return {"sym": sym, "name": self.names().get(sym, sym), "kind": kinds[str(m.kinds[j])], "text": ABOUT.get(sym, ("", ""))[1], "site": ABOUT.get(sym, ("", ""))[0] if m.kinds[j] == "stock" else "",
                 "px": num(px[j]), "day": num(px[j] / prev - 1), "month": back(21), "year": back(252), "vol": num(r.std() * np.sqrt(252)) if len(r) > 20 else None,
-                "high": num(np.nanmax(c[-252:])), "low": num(np.nanmin(c[-252:])),
-                "ts": [at(int(d), 17, 35) for d in m.days[ok]], "vals": [num(x) for x in np.append(c[ok][:-1], px[j])], "holders": rows}
+                "high": num(np.nanmax(c[-252:])), "low": num(np.nanmin(c[-252:])), "holders": rows}
 
     def matrix(self, lev=True, period="all", metric="ret"):
         """Beste Strategien je Startbudget im direkten Vergleich."""

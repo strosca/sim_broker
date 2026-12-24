@@ -43,6 +43,14 @@ class FakeYahoo:
             splits = [(day, ratio)]
         if interval == "1h":
             bars = [(ts[i], o[i] * f[i], h[i] * f[i], l[i] * f[i], c[i] * f[i], 1.0) for i in range(len(ts)) if now - days * 86400 <= ts[i] <= now]
+        elif interval == "5m":  # gerade Linie durch jede Stunde
+            bars = []
+            for i in range(np.searchsorted(ts, now - days * 86400), len(ts)):
+                parts = 7 if i % 9 == 8 else 12
+                for k in range(parts):
+                    if ts[i] + 300 * k <= now:
+                        p = (o[i] + (c[i] - o[i]) * (k + 1) / parts) * f[i]
+                        bars.append((ts[i] + 300 * k, p, p, p, p, 1.0))
         else:
             k = lambda a: a.reshape(-1, 9)
             O, H, L, C = k(o * f)[:, 0], k(h * f).max(1), k(l * f).min(1), k(c * f)[:, -1]

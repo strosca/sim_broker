@@ -151,12 +151,13 @@ function heart(vid, on, name) {
 
 const GRIP = 28; // Breite der Schieberegler, zugleich der Rand des Diagramms im neuen Design
 /** Liniendiagramm mit Fadenkreuz. series: [{name, vals, color, area}] */
-function lineChart(ts, series, { height = 270, live, base, bare } = {}) {
+function lineChart(ts, series, { height = 270, live, base, bare, xs } = {}) {
   const box = h("div.chart" + (bare ? "" : ".full"), { tabindex: "0", role: "img", "aria-label": series.map((x) => `${x.name}: zuletzt ${eur(x.vals.at(-1))}`).join(", ") });
-  const n0 = ts.length, step = Math.max(1, Math.ceil(n0 / 700));
+  const n0 = ts.length, step = Math.max(1, Math.ceil(n0 / 1300));
   const idx = []; for (let i = 0; i < n0; i += step) idx.push(i);
   if (idx.at(-1) !== n0 - 1) idx.push(n0 - 1);
-  const T = idx.map((i) => ts[i]), S = series.map((x) => ({ ...x, v: idx.map((i) => x.vals[i]) })), n = T.length;
+  const T = idx.map((i) => ts[i]), S = series.map((x) => ({ ...x, v: idx.map((i) => x.vals[i]) })), n = T.length, P = xs && idx.map((i) => xs[i] / xs.at(-1));
+  const nearest = (f) => { if (!P) return Math.round(f * (n - 1)); let i = P.findIndex((p) => p >= f); if (i < 0) i = n - 1; return i && f - P[i - 1] < P[i] - f ? i - 1 : i; };
   let last = 0;
   const paint = () => {
     const w = box.clientWidth;
@@ -165,7 +166,7 @@ function lineChart(ts, series, { height = 270, live, base, bare } = {}) {
     const top = 14, bot = 24, right = bare ? GRIP / 2 : 54, left = bare ? GRIP / 2 : 2, all = S.flatMap((x) => x.v).filter((v) => v != null);
     let lo = Math.min(...all), hi = Math.max(...all);
     const pad = (hi - lo) * 0.06 || hi * 0.01; lo -= pad; hi += pad;
-    const X = (i) => left + (n < 2 ? 0 : i / (n - 1)) * (w - left - right), Y = (v) => top + (hi - v) / (hi - lo) * (height - top - bot);
+    const X = (i) => left + (n < 2 ? 0 : P ? P[i] : i / (n - 1)) * (w - left - right), Y = (v) => top + (hi - v) / (hi - lo) * (height - top - bot);
     const svg = s("svg", { width: w, height });
     const raw = (hi - lo) / 4, mag = 10 ** Math.floor(Math.log10(raw)), st = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((k) => k >= raw);
     for (let v = Math.ceil(lo / st) * st; v < hi && !bare; v += st) {
@@ -173,9 +174,10 @@ function lineChart(ts, series, { height = 270, live, base, bare } = {}) {
       svg.append(s("line", { x1: 0, x2: w - right, y1: y, y2: y, stroke: "var(--line)" }), s("text", { x: w - 4, y: y + 4, "text-anchor": "end" }, hi >= 10000 ? QTY.format(+(v / 1000).toFixed(2)) + "k" : N0.format(v)));
     }
     const count = Math.max(2, Math.min(6, Math.floor(w / 130))), spanDays = (T.at(-1) - T[0]) / 86400;
-    for (let k = 0; k < count; k++) {
-      const i = Math.round((k + 0.5) / count * (n - 1));
-      svg.append(s("text", { x: X(i), y: height - 5, "text-anchor": "middle" }, new Date(T[i] * 1000).toLocaleDateString("de-DE", spanDays > 100 ? { month: "short", year: "2-digit" } : { day: "numeric", month: "short" })));
+    for (let k = 0, before; k < count; k++) {
+      const i = nearest((k + 0.5) / count), label = new Date(T[i] * 1000).toLocaleDateString("de-DE", spanDays > 100 ? { month: "short", year: "2-digit" } : { day: "numeric", month: "short" });
+      if (label !== before) svg.append(s("text", { x: X(i), y: height - 5, "text-anchor": "middle" }, label));
+      before = label;
     }
     const liveAt = live ? T.findIndex((t) => t > live) : -1;
     if (liveAt > 0 && !(bare && X(liveAt) > w - right - 24)) {
@@ -207,8 +209,8 @@ function lineChart(ts, series, { height = 270, live, base, bare } = {}) {
       tip.style.top = Math.max(8, r.top + 6) + "px";
     };
     const hide = () => { cross.setAttribute("visibility", "hidden"); $("#tip").hidden = true; };
-    const at = (e) => show(Math.round((e.clientX - box.getBoundingClientRect().left - left) / (w - left - right) * (n - 1)));
-    box.point = (i) => (i == null ? hide() : show(i === n0 - 1 ? n - 1 : Math.round(i / step)));
+    const at = (e) => show(nearest((e.clientX - box.getBoundingClientRect().left - left) / (w - left - right)));
+    box.point = (f) => (f == null ? hide() : show(nearest(f)));
     box.onpointermove = at; box.onpointerdown = at; box.onpointerleave = hide; box.onpointercancel = hide; box.onblur = hide;
     box.onkeydown = (e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); show(cur + d * Math.max(1, Math.round(n / 80))); } };
   };
@@ -252,15 +254,14 @@ function flat(vals, bench) {
 }
 /** Favoriten und der beste Bot als wischbare Kacheln mit Punkten darunter */
 function carousel(d, onChange) {
-  const n = d.curve_ts.length, days = RANGES.find((r) => r[0] === (state.homeRange || "max"))[2], since = d.curve_ts.findIndex((t) => t >= d.curve_ts[n - 1] - days * 86400);
-  const a = Math.max(0, Math.min(since, n - 3)), dots = h("div.dots", { role: "group", "aria-label": "Kacheln" });
+  const whole = (state.homeRange || "max") === "max", dots = h("div.dots", { role: "group", "aria-label": "Kacheln" });
   const box = h("div.carousel", null, d.tiles.map((x) => {
-    const v = x.curve.slice(a), base = a ? v[0] : state.budget, k = a && d.bench_curve ? v[0] / d.bench_curve[a] : 1, diff = v.at(-1) - base;
+    const v = x.curve, base = whole ? state.budget : v[0], k = !whole && d.bench_curve ? v[0] / d.bench_curve[0] : 1, diff = v.at(-1) - base;
     return h("section.card.tile", null, h("a", { href: botLink(x.vid) },
       h("div.small.dim", null, x.rank ? `Platz ${x.rank}` : x.lev > 1 ? "Mit Hebel, nicht in der Rangliste" : "Vergleichswert", x.risk > 0 && ` · Risiko ${CLASS[x.risk]} (${x.risk} von 7)`),
       h("div.who", null, h("span.cut", null, x.name), tag(x)),
       h("div.big", null, eur(x.equity)), h("div.delta." + tone(diff), null, `${sgn(diff)} (${pct(v.at(-1) / base - 1)})`),
-      flat(v, d.bench_curve && d.bench_curve.slice(a).map((y) => y * k))), heart(x.vid, x.fav, x.name));
+      flat(v, d.bench_curve && d.bench_curve.map((y) => y * k))), heart(x.vid, x.fav, x.name));
   }));
   const wide = () => box.firstElementChild.offsetWidth + 14; // Kachel samt Abstand
   const mark = () => dots.replaceChildren(...(d.tiles.length > 1 ? d.tiles.map((x, i) => h("button", { type: "button", class: i === state.tile ? "on" : "", "aria-label": x.name, "aria-current": String(i === state.tile), onclick: () => box.scrollTo({ left: i * wide(), behavior: "smooth" }) })) : []));
@@ -310,7 +311,7 @@ function glance(d) {
 }
 const budgetPick = () => h("label.budget", null, "Startbudget ", h("select", { onchange: (e) => { save("budget", +e.target.value); draw(); } }, BUDGETS.map((b) => h("option", { value: String(b), selected: b === state.budget }, eur(b, 0)))));
 async function pageHome() {
-  const d = await api(`overview?budget=${state.budget}&lev=${+state.lev}`);
+  const d = await api(`overview?budget=${state.budget}&lev=${+state.lev}` + (calm() ? "&days=" + RANGES.find((r) => r[0] === (state.homeRange || "max"))[2] : ""));
   state.tile = Math.min(state.tile || 0, d.tiles.length - 1);
   const L = d.tiles[state.tile];
   if (calm()) return calmHome(d, L);
@@ -403,11 +404,20 @@ async function pageCharts() {
 
 const RANGES = [["1w", "1W", 7], ["1m", "1M", 31], ["3m", "3M", 92], ["6m", "6M", 183], ["max", "Max", 1e5]];
 /** Verlauf mit zwei Schiebereglern. Die Notiz darunter erklärt den gewählten Zeitraum, onWindow bekommt ihn für die Historie. */
+const FINE = 33 * 86400;
+/** Holt einen kurzen Zeitraum in 5-Minuten-Schritten und merkt ihn sich, damit beim Auffrischen nichts springt */
+async function loadFine(key, now, q) {
+  try {
+    const c = await api("curve?" + new URLSearchParams(q));
+    state.fine = { ...c, key, now: key + now };
+    return true;
+  } catch { return false; }
+}
 function explorer(o, onWindow) { return calm() ? slider(o, onWindow) : classic(o, onWindow); }
 function classic({ vid, name, ts, eq, bench, live, budget, height, full }, onWindow) {
   const n = ts.length, win = state.win?.vid === vid ? state.win : (state.win = { vid, from: 0, to: null });
   const near = (t) => { const i = ts.findIndex((x) => x >= t); return i < 0 ? n - 1 : i; };
-  let a = win.from ? near(win.from) : 0, z = win.to ? near(win.to) : n - 1, asked = 0, timer, frame;
+  let a = win.from ? near(win.from) : 0, z = win.to ? near(win.to) : n - 1, asked = 0, timer, frame, finer;
   if (z <= a) { a = 0; z = n - 1; }
   const top = h("div"), chart = h("div"), note = h("div.note", { "aria-live": "polite" }), quick = h("div");
   const span = () => ({ from: a ? ts[a] : 0, to: z < n - 1 ? ts[z] : null });
@@ -415,7 +425,14 @@ function classic({ vid, name, ts, eq, bench, live, budget, height, full }, onWin
     const v = eq.slice(a, z + 1), base = a ? v[0] : budget, diff = v.at(-1) - base, ser = [{ name: "Bot", vals: v, color: "var(--accent)", area: true }];
     if (bench) { const k = a ? v[0] / bench[a] : 1; ser.push({ name: "MSCI World", vals: bench.slice(a, z + 1).map((x) => x * k), color: "var(--muted)" }); }
     top.replaceChildren(h("div.delta." + tone(diff), null, `${sgn(diff)} (${pct(v.at(-1) / base - 1)})`), h("div.small.dim", null, `${when(ts[a])} bis ${z === n - 1 ? "heute" : when(ts[z])}, von ${eur(base, 0)} auf ${eur(v.at(-1), 0)}`));
-    chart.replaceChildren(lineChart(ts.slice(a, z + 1), ser, { height, live, base }));
+    const w = span(), key = [vid, budget, ts[a], w.to].join(), got = state.fine?.key === key && state.fine;
+    if (got) {
+      ser[0].vals = got.eq;
+      if (ser[1]) { const k = a ? got.eq[0] / got.bench[0] : 1; ser[1].vals = got.bench.map((x) => x * k); }
+    }
+    chart.replaceChildren(lineChart(got ? got.ts : ts.slice(a, z + 1), ser, { height, live, base, xs: got && got.x }));
+    clearTimeout(finer);
+    if (ts[z] - ts[a] < FINE && state.fine?.now !== key + ts[n - 1]) finer = setTimeout(() => loadFine(key, ts[n - 1], { vid, budget, from: ts[a], ...(w.to ? { to: w.to } : {}) }).then((ok) => ok && chart.isConnected && !state.busy && paint()), state.busy ? 300 : 0);
     const days = RANGES.find(([, , d]) => z === n - 1 && a === near(ts[n - 1] - d * 86400));
     quick.replaceChildren(chips(RANGES.map((r) => [r[0], r[1]]), days?.[0], (r) => { z = n - 1; a = near(ts[z] - RANGES.find((x) => x[0] === r)[2] * 86400); sync(); paint(); load(); }, true));
   };
@@ -473,7 +490,14 @@ function slider({ vid, name, ts, eq, bench, live, budget, height, full }, onWind
   const paint = () => {
     const v = eq.slice(first), ser = [{ name: "Bot", vals: v, color: "var(--accent)", area: true }];
     if (bench) { const k = first ? v[0] / bench[first] : 1; ser.push({ name: "MSCI World", vals: bench.slice(first).map((x) => x * k), color: "var(--muted)" }); }
-    line = lineChart(ts.slice(first), ser, { height, live, base: first ? v[0] : budget, bare: true });
+    const key = [vid, budget, ts[first]].join(), got = state.fine?.key === key && state.fine;
+    if (got) {
+      ser[0].vals = got.eq;
+      if (ser[1]) { const k = first ? got.eq[0] / got.bench[0] : 1; ser[1].vals = got.bench.map((x) => x * k); }
+    }
+    line = lineChart(got ? got.ts : ts.slice(first), ser, { height, live, base: first ? v[0] : budget, bare: true, xs: got && got.x });
+    // Kurze Zeiträume kommen feiner nach
+    if (ts[n - 1] - ts[first] < FINE && state.fine?.now !== key + ts[n - 1]) loadFine(key, ts[n - 1], { vid, budget, from: ts[first] }).then((ok) => ok && chart.isConnected && !state.busy && paint());
     chart.replaceChildren(line, left, right);
     quick.replaceChildren(chips(RANGES.map((r) => [r[0], r[1]]), win.view, (r) => { zoom(r); a = first; z = n - 1; sync(); paint(); load(); }, true));
   };
@@ -495,7 +519,7 @@ function slider({ vid, name, ts, eq, bench, live, budget, height, full }, onWind
   const gap = () => Math.max(1, Math.round((n - first) / 60));
   const range = (label, get, set) => {
     const el = h("input", { type: "range", min: "0", max: String(n - 1), step: "1", "aria-label": label });
-    el.oninput = () => { set(+el.value); sync(); line.point?.(get() - first); clearTimeout(timer); timer = setTimeout(load, 300); };
+    el.oninput = () => { set(+el.value); sync(); line.point?.(where(get())); clearTimeout(timer); timer = setTimeout(load, 300); };
     const done = () => { state.busy = false; line.point?.(null); };
     el.onpointerdown = () => (state.busy = true);
     el.onpointerup = el.onpointercancel = el.onblur = el.onchange = done;
@@ -603,14 +627,16 @@ function articleCard(vid, budget, desc) {
   return box;
 }
 async function pageWert(sym) {
-  const d = await api(`company?sym=${encodeURIComponent(sym)}&budget=${state.budget}&lev=${+state.lev}`), n = d.ts.length, box = h("div"), quick = h("div"), news = h("div");
-  const paint = (r) => {
-    const days = RANGES.find((x) => x[0] === r)[2], a = Math.max(0, Math.min(d.ts.findIndex((t) => t >= d.ts[n - 1] - days * 86400), n - 3)), v = d.vals.slice(a);
-    box.replaceChildren(h("div.delta." + tone(v.at(-1) - v[0]), null, pct(v.at(-1) / v[0] - 1), h("span.small.dim", null, ` seit ${when(d.ts[a])}`)), lineChart(d.ts.slice(a), [{ name: "Kurs", vals: v, color: "var(--accent)", area: true }], { height: 170, bare: true, base: v[0] }));
-    quick.replaceChildren(chips([...RANGES.slice(0, 4), ["1y", "1J"], RANGES[4]].map((x) => [x[0], x[1]]), r, paint, true));
+  const d = await api(`company?sym=${encodeURIComponent(sym)}&budget=${state.budget}&lev=${+state.lev}`), box = h("div"), quick = h("div"), news = h("div");
+  const paint = async (r) => {
+    state.priceRange = r;
+    const p = await api(`price?sym=${encodeURIComponent(sym)}&days=${RANGES.find((x) => x[0] === r)[2]}`), v = p.vals;
+    if (state.priceRange !== r) return;
+    box.replaceChildren(h("div.delta." + tone(v.at(-1) - v[0]), null, pct(v.at(-1) / v[0] - 1), h("span.small.dim", null, ` seit ${when(p.ts[0])}`)), lineChart(p.ts, [{ name: "Kurs", vals: v, color: "var(--accent)", area: true }], { height: 170, bare: true, base: v[0] }));
+    quick.replaceChildren(chips([...RANGES.slice(0, 4), ["1y", "1J"], RANGES[4]].map((x) => [x[0], x[1]]), r, (x) => paint(x).catch((e) => toast(e.message)), true));
   };
   RANGES.some((x) => x[0] === "1y") || RANGES.push(["1y", "1J", 365]);
-  paint("6m");
+  await paint(state.priceRange || "6m");
   api("news?sym=" + encodeURIComponent(sym)).then((list) => list.length && news.replaceChildren(h("section.card", null, h("h2", null, "Nachrichten"), list.map((x) => h("a.line", { href: x.link, target: "_blank", rel: "noopener noreferrer" }, h("div.grow", null, h("div", null, x.title), h("div.small.dim", null, `${x.source}, ${when(x.ts, true)}`))))))).catch(() => {});
   const stat = (k, v, c) => h("div", null, h("dt", null, k), h("dd", { class: c || "" }, v));
   return [h("div.stack.narrow", null,

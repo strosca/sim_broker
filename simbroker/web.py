@@ -100,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
             if budget not in BUDGETS or period not in PERIODS or metric not in ("ret", "sharpe", "adjusted", "sweet"):
                 raise ValueError("Ungültiger Filter")
             if what == "overview":
-                out = s.overview(budget, lev)
+                out = s.overview(budget, lev, int(a["days"]) if a.get("days") else None)
             elif what == "ranking":
                 out = s.ranking(budget, period, metric, lev, a.get("cat") or None, 5 if a.get("cmp") == "5" else 1,
                                 int(a.get("risk", 7)), a.get("beat") == "1")
@@ -112,6 +112,10 @@ class Handler(BaseHTTPRequestHandler):
                 out = s.trades(a["vid"], budget, max(0, int(a.get("offset", 0))), start=int(a.get("from", 0)), end=int(a["to"]) if a.get("to") else None)
             elif what == "period":
                 out = s.period(a["vid"], budget, int(a.get("from", 0)), int(a["to"]) if a.get("to") else None)
+            elif what == "curve":
+                out = s.curve(a["vid"], budget, int(a.get("from", 0)), int(a["to"]) if a.get("to") else None)
+            elif what == "price":
+                out = s.price(a["sym"], int(a.get("days", 183)))
             elif what == "article":
                 out = s.article(a["vid"], budget)
             elif what == "company":

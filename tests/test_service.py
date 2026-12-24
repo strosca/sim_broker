@@ -15,7 +15,7 @@ from simbroker import risk
 from simbroker.about import About, picture, relevant
 from simbroker.company import ABOUT
 from simbroker.engine import Book, Exchange
-from simbroker.market import Market, Refused, Unusable, Yahoo, at, day_of, parse_chart
+from simbroker.market import Feed, Market, Refused, Unusable, Yahoo, at, day_of, local, pack_days, parse_chart
 from simbroker.service import Service
 from simbroker.store import Store
 from simbroker.strategies import Signal, Variant
@@ -194,6 +194,22 @@ class LogoTest(unittest.TestCase):
             self.assertEqual(a.logo("SAP.DE")[1], "image/jpeg")
             self.assertEqual(a.logo("SAP.DE")[1], "image/jpeg")
             self.assertEqual(len(asked), 2)
+
+
+class FineTest(unittest.TestCase):
+    def test_days_are_filled_up_and_split(self):
+        day = day_of(NOW) - 90
+        with tempfile.TemporaryDirectory() as d, mock.patch("time.time", lambda: NOW):
+            store = Store(d + "/x.db")
+            feed = Feed(store, None)
+            blob = pack_days([(at(day, 9), 10), (at(day, 17, 30), 12), (at(day, 18), 99)])[day]
+            blob = pack_days([(at(day, 9, 5), 11)], {day: blob}.get)[day]
+            self.assertEqual(np.frombuffer(blob, np.float32)[[0, 1, -1]].tolist(), [10, 11, 12])
+            store.many("INSERT INTO bars_m VALUES(?,?,?)", [("X", day, blob), ("X", day_of(NOW), blob)])
+            feed._split_fine("X", [("X", day_of(NOW), 2.0, 0)])
+            left = store.q("SELECT day, blob FROM bars_m")
+            self.assertEqual([x[0] for x in left], [day])
+            self.assertEqual(np.frombuffer(left[0][1], np.float32)[[0, 1, -1]].tolist(), [5, 5.5, 6])
 
 
 class LiveTest(Base):
@@ -418,6 +434,50 @@ class ServiceTest(Base):
             json.dumps(a, allow_nan=False)
         json.dumps(s.company("SAP.DE", 3000, False), allow_nan=False)
 
+    def test_5e_fine_curves_meet_the_hourly_ones(self):
+        s, b = self.s, BUDGETS.index(3000)
+        for end in (None, int(s.ts[-20])):
+            z = len(s.ts) - 1 if end is None else len(s.ts) - 20
+            start = int(s.ts[z - 60])
+            rough = s.curves(["trend-50-200-5-alle"], 3000, start, end)
+            s.feed.refresh_fine(list(s.info()), self.now)
+            now = s.current()  # dabei kommen auch neue Einzelkurse
+            for v in s.vs:
+                c = s.curves([v.vid], 3000, start, end)
+                x, y = np.array(c["x"]), np.array(c["vals"][0])
+                self.assertEqual([k for k in rough["x"] if k <= 60], x[x <= 60].tolist(), "ohne 5-Minuten-Kurse muss das Raster gleich sein")
+                self.assertGreater(len(x), 600)
+                self.assertTrue((np.diff(x) >= 0).all() and (np.diff(c["ts"]) >= 0).all())
+                full = np.isin(x, np.arange(61))
+                self.assertEqual(full.sum(), 61)
+                want = s.eq[s.index(v.vid), b, z - 60:z + 1]
+                np.testing.assert_allclose(y[full], want, rtol=1e-5, err_msg=v.vid)
+                # Zwischen den Schlüssen bleibt der Verlauf in einer sinnvollen Spanne
+                self.assertLess(np.abs(np.diff(y) / y[:-1]).max(), 0.2, v.vid)
+                if end is None:
+                    self.assertAlmostEqual(y[-1], now[s.index(v.vid), b], places=2)
+
+    def test_5f_fine_equity_follows_the_holdings(self):
+        """Mitten in der Stunde zählt der echte Bestand zu diesem Zeitpunkt, nachgerechnet aus allen Trades."""
+        s, b = self.s, BUDGETS.index(3000)
+        s.feed.refresh_fine(list(s.info()), self.now)
+        checked = 0
+        for v in [x for x in s.vs if x.lev == 1 and x.tf == "h"][:4]:
+            start = int(s.ts[-100])
+            c = s.curves([v.vid], 3000, start)
+            for ts, y in list(zip(c["ts"], c["vals"][0]))[1:-1:97]:
+                cash, qty = 3000.0, {}
+                for t, side, sym, q, px, fee in s.store.q("SELECT ts,side,sym,qty,px,fee FROM trades WHERE vid=? AND b=? AND ts<=? ORDER BY id", (v.vid, b, ts)):
+                    k = 1 if side == "B" else -1
+                    cash -= k * q * px + fee
+                    qty[sym] = qty.get(sym, 0) + k * q
+                bar = ts - ts % 3600
+                price = lambda sym: (lambda p: p[0][0] + (p[0][1] - p[0][0]) * ((ts - bar) // 300 + 1) / (7 if local(bar).hour == 17 else 12))(
+                    s.store.q("SELECT o, c FROM bars_h WHERE sym=? AND ts=?", (sym, bar)))
+                self.assertAlmostEqual(y, cash + sum(q * price(k) for k, q in qty.items() if q > 1e-9), delta=0.05, msg=v.vid)
+                checked += 1
+        self.assertGreater(checked, 20)
+
     def test_7_web(self):
         srv = serve(self.s, "127.0.0.1", 0)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -431,7 +491,8 @@ class ServiceTest(Base):
             except urllib.error.HTTPError as e:
                 return e.code, e.read()
         js = {"Content-Type": "application/json"}
-        for p in ("/", "/api/status", "/api/settings", "/api/overview?budget=2000", "/api/ranking", "/api/matrix", "/api/markets", "/api/ranking?metric=sweet&beat=1&risk=4", "/api/company?sym=SAP.DE"):
+        for p in ("/", "/api/status", "/api/settings", "/api/overview?budget=2000", "/api/ranking", "/api/matrix", "/api/markets", "/api/ranking?metric=sweet&beat=1&risk=4", "/api/company?sym=SAP.DE",
+                  "/api/overview?days=7", "/api/curve?vid=hold-EUNL.DE", "/api/price?sym=SAP.DE&days=7", "/api/price?sym=SAP.DE&days=92", "/api/price?sym=SAP.DE&days=100000"):
             self.assertEqual(call(p)[0], 200, p)
         self.assertEqual(call("/../store.py")[0], 404)
         self.assertEqual(call("/api/ranking?budget=7")[0], 400)

@@ -16,6 +16,7 @@ HOSTS = ["https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"]
 UA = "Mozilla/5.0 (compatible; sim-broker/1.0)"
 HOUR = 3600
 DELAY = 16 * 60  # Xetra-Kurse kommen rund 15 Minuten verzögert
+MAX_FINE_DAYS = 59  # und 5-Minuten-Kurse höchstens 60
 MAX_HOURLY_DAYS = 725  # Yahoo liefert Stundenkurse höchstens 730 Tage zurück
 
 
@@ -56,6 +57,24 @@ def last_done(now):
             if done <= now:
                 return done
     return 0
+
+
+STEP = 300
+SLOTS = 103  # 5-Minuten-Kerzen von 9:00 bis 17:30 Uhr, die letzte enthält die Schlussauktion
+
+
+def pack_days(bars, old=lambda day: None):
+    """5-Minuten-Schlusskurse [(ts, c)] nach Tagen ordnen und in Vorhandenes einsetzen."""
+    out = {}
+    for ts, c in bars:
+        d = day_of(ts)
+        k = (ts - at(d, 9)) // STEP
+        if 0 <= k < SLOTS:
+            if d not in out:
+                b = old(d)
+                out[d] = np.full(SLOTS, np.nan, np.float32) if b is None else np.frombuffer(b, np.float32).copy()
+            out[d][k] = c
+    return {d: a.tobytes() for d, a in out.items()}
 
 
 class Refused(Exception):
@@ -136,6 +155,7 @@ class Feed:
         # Beides übersteht einen Neustart, damit ein Update nicht alles neu abruft
         self.fetched = store.get("fetched", {})  # Kürzel: Zeitpunkt des letzten Abrufs
         self.dailies = store.get("dailies", {})  # Kürzel: Tag der letzten Tageshistorie
+        self.fines = store.get("fines", {})  # Kürzel: Zeitpunkt des letzten Abrufs der 5-Minuten-Kurse
 
     def _events(self, sym, divs, splits):
         first = not self.s.q("SELECT 1 FROM bars_h WHERE sym=? LIMIT 1", (sym,))
@@ -178,8 +198,44 @@ class Feed:
                         [(sym, day_of(ts), h * f, l * f, c * f) for ts, o, h, l, c, f in bars])
             self.s.many("INSERT OR REPLACE INTO divs VALUES(?,?,?)", [(sym, d, a) for d, a in divs])
 
+    def _split_fine(self, sym, fresh):
+        """Was Yahoo noch liefert, neu laden. Ältere 5-Minuten-Kurse selbst umrechnen."""
+        self.s.q("DELETE FROM bars_m WHERE sym=? AND day>=?", (sym, day_of(time.time()) - MAX_FINE_DAYS))
+        ratio = np.float32(np.prod([x[2] for x in fresh]))
+        self.s.many("UPDATE bars_m SET blob=? WHERE sym=? AND day=?",
+                    [((np.frombuffer(b, np.float32) / ratio).tobytes(), sym, d) for d, b in self.s.q("SELECT day, blob FROM bars_m WHERE sym=?", (sym,))])
+        self.fines.pop(sym, None)
+
+    def refresh_fine(self, syms, since, stop=lambda: False):
+        """5-Minuten-Kurse für die Graphen und nebenbei der neueste Einzelkurs. Gehandelt wird damit nicht."""
+        today = day_of(time.time())
+        due = [s for s in syms if self.skip.get(s) != today and self.fines.get(s, 0) < since]
+        if not due:
+            return
+        try:
+            for sym in due:
+                if stop():
+                    break
+                last = self.s.q("SELECT MAX(day) FROM bars_m WHERE sym=?", (sym,))[0][0]
+                try:
+                    bars, _, _, quote, cur, _ = self.y.chart(sym, "5m", min(MAX_FINE_DAYS, today - last + 1) if last else MAX_FINE_DAYS)
+                except Refused:
+                    raise
+                except Exception as e:  # nur der Graph wird gröber, also kein Fehler für die Einstellungen
+                    log.info("5-Minuten-Kurse: %s", e)
+                    self.fines[sym] = time.time()
+                    continue
+                if cur in (None, "EUR"):
+                    old = dict(self.s.q("SELECT day, blob FROM bars_m WHERE sym=? AND day>=?", (sym, day_of(bars[0][0]) if bars else today)))
+                    self.s.many("INSERT OR REPLACE INTO bars_m VALUES(?,?,?)", [(sym, d, b) for d, b in pack_days([(x[0], x[4]) for x in bars], old.get).items()])
+                    if quote:
+                        self.quotes[sym] = quote
+                self.fines[sym] = time.time()
+        finally:
+            self.save()
+
     def save(self):
-        for k in ("quotes", "titles", "fetched", "dailies"):
+        for k in ("quotes", "titles", "fetched", "dailies", "fines"):
             self.s.set(k, getattr(self, k))
 
     def refresh(self, syms, daily=False, progress=lambda i, n, s: None, since=None):
@@ -212,6 +268,7 @@ class Feed:
                 if fresh:  # Yahoo hat die Historie rückwirkend angepasst: komplett neu laden
                     self._hourly(sym, MAX_HOURLY_DAYS)
                     self.s.many("INSERT OR REPLACE INTO splits VALUES(?,?,?,?)", fresh)
+                    self._split_fine(sym, fresh)
                 if stale or last is None or fresh:
                     self._daily(sym)
                     self.dailies[sym] = today
