@@ -62,7 +62,7 @@ sudo bash https.sh
 
 Die angezeigte Adresse in Safari öffnen, zum Home-Bildschirm hinzufügen, von dort öffnen und in den Einstellungen unter „Mitteilungen aufs Handy“ einschalten. Zum Empfangen muss das Handy nur im Internet sein, das VPN braucht erst das Antippen.
 
-Ein Trade wird gemeldet, sobald seine Stundenkerze fertig ist, also rund 75 Minuten nach der Ausführung.
+Trades zur Eröffnung um 9 Uhr kommen pünktlich, mit dem letzten bekannten Kurs. Trades im Lauf des Tages kommen rund 20 Minuten nach der vollen Stunde mit dem echten Ausführungskurs: Yahoo hält Kurse 15 Minuten zurück, danach braucht der Abruf aller Werte etwa 3 Minuten. In der Historie der App steht ein Trade erst, wenn seine Stundenkerze fertig ist.
 
 ## Zugriff
 

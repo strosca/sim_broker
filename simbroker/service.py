@@ -8,6 +8,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -17,7 +18,7 @@ from .company import ABOUT
 from .fine import SPAN, Grid
 from .engine import Book, Exchange, plan, replay
 from .push import Push
-from .market import REPORT_LAG, DELAY, HOUR, Feed, Market, Refused, at, bar_done, day_of, last_done, local, market_open
+from .market import REPORT_LAG, DELAY, HOUR, Feed, Market, Refused, at, bar_done, day_of, last_done, local, market_open, next_bar
 from .store import Store, pack, unpack
 from .strategies import Signal, Variant, compute, defaults, figures, marks
 from .universe import BENCHMARK, BUDGETS, UNIVERSE
@@ -181,6 +182,7 @@ class Service:
                 while self.jobs:
                     self.jobs.pop(0)()
                     first = first or self.m is None
+                self.announce(now)
                 due_bar, polled = now >= self.next_done(last_poll), False
                 # Fehlen noch Jahresberichte, auch bei geschlossener Börse weitermachen statt bis zum nächsten Handelstag zu warten
                 late = now - last_poll >= 600 and not self.reports_ready()
@@ -271,6 +273,7 @@ class Service:
             t > cursor["ts"] and bar_done(t, now) for t, in self.store.q("SELECT DISTINCT ts FROM bars_h WHERE ts>?", (cursor["ts"],)))
         if fresh:
             self.step(now, loud)
+        self.announce(now, True)
         self.say("ok", "Aktuell", 100)
 
     def refine(self, now):
@@ -1142,7 +1145,7 @@ class Service:
         self.cfg = {**self.cfg, "alerts": rest + [[vid, budget]] if on else rest}
         self.store.set("settings", self.cfg)
 
-    def messages(self, trades, now):
+    def messages(self, trades, now, early=False):
         """Je ausgewähltem Bot eine Mitteilung über seine neuen Trades, mit Preis und Rendite."""
         names, equity, out = self.names(), self.current(), []
         for vid, budget in self.cfg["alerts"]:
@@ -1153,13 +1156,13 @@ class Service:
                 continue
             i, lines = self.index(vid), []
             for _, _, _, sym, side, qty, px, fee, pnl, reason in mine[:MAX_LINES]:
-                name = names.get(sym, sym)
+                price = f"{names.get(sym, sym)} {'zur Eröffnung, zuletzt' if early else 'zu'} {euro(px)}"
                 if side == "B":
-                    lines.append(f"Kauf {name} zu {euro(px)}, für {euro(qty * px)}")
+                    lines.append(f"Kauf {price}, für {'rund ' * early}{euro(qty * px)}")
                 else:
                     cost = qty * px - fee - pnl  # Einstand samt Kaufgebühr
                     what = "Zwangsverkauf" if reason == "knockout" else "Verkauf"
-                    lines.append(f"{what} {name} zu {euro(px)}: {percent(pnl / cost if cost > 0 else 0)} ({euro(pnl, True)})")
+                    lines.append(f"{what} {price}: {'rund ' * early}{percent(pnl / cost if cost > 0 else 0)} ({euro(pnl, True)})")
             if len(mine) > MAX_LINES:
                 lines.append(f"und {len(mine) - MAX_LINES} weitere Trades")
             lines.append(f"Bot gesamt {percent(equity[i, b] / budget - 1)}")
@@ -1168,10 +1171,73 @@ class Service:
                         "body": "\n".join(lines), "tag": f"{vid}-{budget}-{mine[-1][2]}", "vid": vid, "budget": budget})
         return out
 
-    def notify(self, trades, now):
+    def announce(self, now, polled=False):
+        """Trades der ausgewählten Bots melden, sobald sie passieren, statt erst nach dem Ende der Stundenkerze.
+
+        Die Entscheidung steht schon fest, wenn die Kerze beginnt. Zur Eröffnung um 9 Uhr geht die Mitteilung
+        sofort raus, mit dem letzten Kurs. Im Lauf des Tages, sobald Yahoo den Eröffnungskurs der Kerze liefert.
+        """
         try:
-            self.push.later(self.messages(trades, now))
+            if self.m is None or not self.cfg["alerts"]:
+                return
+            with self.lock:
+                start = next_bar(int(self.m.ts[-1]))
+                if 0 <= now - start < 600 and local(start).hour == 9:
+                    trades, early = self.upcoming(start), True
+                elif polled:
+                    trades, early = self.upcoming(None), False
+                else:
+                    return
+                told = {tuple(x) for x in self.store.get("announced", [])}
+                fresh = [t for t in trades if now - t[2] < 7200 and (t[0], t[1], t[3], t[4]) not in told]
+                if not fresh:
+                    return
+                messages = self.messages(fresh, now, early)
+                self.store.set("announced", sorted(told | {(t[0], t[1], t[3], t[4]) for t in fresh}))
+            self.push.later(messages)
         except Exception:  # Eine Mitteilung darf den Handel nie aufhalten
+            log.exception("Mitteilung fehlgeschlagen")
+
+    def upcoming(self, start):
+        """Was die wartenden Aufträge der ausgewählten Bots ergeben, gerechnet mit der Börse selbst auf einer Kopie.
+
+        start: Beginn der Kerze, gerechnet mit den letzten Kursen. None nimmt die Eröffnungskurse der laufenden Kerze.
+        """
+        m, info, out = self.m, self.info(), []
+        for vid in dict.fromkeys(v for v, _ in self.cfg["alerts"]):
+            i = next((k for k, v in enumerate(self.vs) if v.vid == vid), None)
+            if i is None:
+                continue
+            px, valid, ts = self.prices(), np.isfinite(self.book.pend[i]).any(0), start
+            if start is None:
+                bars = {j: r[0] for j in np.flatnonzero(valid | (self.book.qty[i] > 0).any(0)) if (
+                    r := self.store.q("SELECT ts,o FROM bars_h WHERE sym=? AND ts>? ORDER BY ts LIMIT 1", (m.syms[j], int(m.ts[-1]))))}
+                if not bars:
+                    continue
+                ts, now_open = min(t for t, _ in bars.values()), np.zeros(len(px), bool)
+                for j, (t, o) in bars.items():
+                    if t == ts:
+                        px[j], now_open[j] = o, True
+                valid &= now_open
+            bar = SimpleNamespace(syms=m.syms, ts=[ts], O=px[None], valid=(valid & np.isfinite(px))[None])
+            spread = [info[s][2] * self.cfg["spread"] if start is None else 0 for s in m.syms]
+            ex = Exchange(bar, [self.vs[i]], self.sig, Book.join([self.book.part(i)]), spread, self.cfg["fee"], self.cfg["rate"] / 100)
+            ex._fill(0)
+            out += ex.trades
+        return out
+
+    def notify(self, trades, now):
+        """Nach dem Buchen nur noch melden, was nicht schon angekündigt war, zum Beispiel Zwangsverkäufe."""
+        try:
+            told = {tuple(x) for x in self.store.get("announced", [])}
+            done = {(t[0], t[1], t[3], t[4]) for t in trades}
+            row = {v.vid: i for i, v in enumerate(self.vs)}
+            # Angekündigtes, das noch auf einen Kurs wartet, nicht ein zweites Mal melden
+            wait = {x for x in told - done if x[0] in row and x[2] in self.m.col and np.isfinite(self.book.pend[row[x[0]], x[1], self.m.col[x[2]]])}
+            if told != wait:
+                self.store.set("announced", sorted(wait))
+            self.push.later(self.messages([t for t in trades if (t[0], t[1], t[3], t[4]) not in told], now))
+        except Exception:
             log.exception("Mitteilung fehlgeschlagen")
 
 

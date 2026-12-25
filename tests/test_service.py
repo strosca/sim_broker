@@ -3,6 +3,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import date
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -19,9 +20,9 @@ from simbroker import risk
 from simbroker.about import About, picture, relevant
 from simbroker.company import ABOUT
 from simbroker.engine import Book, Exchange
-from simbroker.market import Feed, Market, Refused, Unusable, Yahoo, at, day_of, local, pack_days, parse_chart
+from simbroker.market import Feed, Market, Refused, Unusable, Yahoo, at, closed, day_of, local, next_bar, pack_days, parse_chart
 from simbroker.push import Push, b64, derive, encrypt, raw, unb64
-from simbroker.service import Service
+from simbroker.service import Service, euro
 from simbroker.store import Store
 from simbroker.strategies import Signal, Variant
 from simbroker.universe import BUDGETS, GROUPS
@@ -62,6 +63,15 @@ class YahooTest(unittest.TestCase):
             with self.assertRaises(Refused):
                 Yahoo().chart("SAP.DE", "1h", 5)
         self.assertEqual(len(calls), 3)
+
+
+class CalendarTest(unittest.TestCase):
+    def test_holidays(self):
+        shut = [(2026, 1, 1), (2026, 4, 3), (2026, 4, 6), (2026, 5, 1), (2026, 12, 24), (2026, 12, 25), (2027, 3, 26), (2027, 3, 29), (2026, 12, 27)]
+        self.assertTrue(all(closed(date(*d).toordinal()) for d in shut))
+        self.assertFalse(any(closed(date(*d).toordinal()) for d in ((2026, 4, 2), (2026, 4, 7), (2026, 12, 23), (2026, 12, 28), (2026, 12, 30))))
+        self.assertEqual(next_bar(at(date(2026, 12, 23).toordinal(), 17)), at(date(2026, 12, 28).toordinal(), 9))
+        self.assertEqual(next_bar(at(date(2026, 12, 23).toordinal(), 11)), at(date(2026, 12, 23).toordinal(), 12))
 
 
 class RiskTest(unittest.TestCase):
@@ -302,12 +312,15 @@ class LiveTest(Base):
         cls = type(self)
         n0 = self.s.store.q("SELECT COUNT(*) FROM trades")[0][0]
         day = day_of(self.now)
-        busy = [v for v, in self.s.store.q("SELECT vid FROM trades GROUP BY vid ORDER BY COUNT(*) DESC LIMIT 3")]
+        busy = [v for v, in self.s.store.q("SELECT vid FROM trades GROUP BY vid ORDER BY COUNT(*) DESC LIMIT 20")]
         for vid in busy:
             self.s.alert(vid, 5000, True)
         sent, last = [], self.s.store.get("cursor")["ts"]
-        self.s.push.later = sent.extend
+        self.s.push.later = lambda ms: sent.extend({**m, "at": self.now} for m in ms)
         for d in (day + 1, day + 2):
+            cls.now = at(d, 9) + 5
+            self.s.announce(cls.now)
+            self.s.announce(cls.now + 20)
             for h in range(10, 19):
                 cls.now = at(d, h, 17)
                 self.s.cycle(cls.now, h == 10)
@@ -320,6 +333,16 @@ class LiveTest(Base):
         more = sum(int(x.split()[1]) for x in lines if x.startswith("und "))
         self.assertEqual(sum(x.startswith(("Kauf ", "Verkauf ")) for x in lines) + more, len(rows))
         self.assertEqual({m["budget"] for m in sent}, {5000})
+        early = [m for m in sent if local(m["at"]).hour == 9]
+        self.assertTrue(early and all("zur Eröffnung" in m["body"] for m in early))
+        # Im Lauf des Tages 17 Minuten nach der Ausführung und mit genau dem Kurs, der später gebucht wird
+        for m in sent:
+            if m not in early:
+                self.assertLessEqual(m["at"] - int(m["tag"].rsplit("-", 1)[1]), 17 * 60, m)
+        booked = {f"zu {euro(p)}" for _, p, _ in rows}
+        for x in lines:
+            if x.startswith(("Kauf", "Verkauf")) and "zuletzt" not in x:
+                self.assertTrue(any(p in x for p in booked), x)
         self.assertTrue(all("Bot gesamt" in m["body"] for m in sent))
         other = Service(Path(self.tmp.name) / "other", self.y)
         other.open_store()
