@@ -54,7 +54,7 @@ sudo mkdir -p /mnt/hdd/sim-broker && sudo chown sim-broker /mnt/hdd/sim-broker
 
 Die Glocke auf der Seite eines Bots meldet dessen Käufe und Verkäufe mit Preis und Rendite, für das gerade gewählte Startbudget. Der Server schickt sie per Web Push direkt an den Dienst des Browsers (beim iPhone Apple), verschlüsselt und ohne weitere App (`simbroker/push.py`).
 
-Handys erlauben das nur über HTTPS. Mit Tailscale auf Server und Handy:
+Handys erlauben das nur über HTTPS. Mit Tailscale auf Server (installiert oder als Docker-Container) und Handy:
 
 ```bash
 sudo bash https.sh
