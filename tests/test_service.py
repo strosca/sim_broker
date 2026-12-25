@@ -9,6 +9,10 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fake import FakeYahoo
 
 from simbroker import risk
@@ -16,6 +20,7 @@ from simbroker.about import About, picture, relevant
 from simbroker.company import ABOUT
 from simbroker.engine import Book, Exchange
 from simbroker.market import Feed, Market, Refused, Unusable, Yahoo, at, day_of, local, pack_days, parse_chart
+from simbroker.push import Push, b64, derive, encrypt, raw, unb64
 from simbroker.service import Service
 from simbroker.store import Store
 from simbroker.strategies import Signal, Variant
@@ -187,6 +192,73 @@ class Base(unittest.TestCase):
         cls.tmp.cleanup()
 
 
+class Phone:
+    """Gegenstelle: meldet sich an wie ein Browser und entschlüsselt nach RFC 8291."""
+
+    def __init__(self, name="a", private=None, auth=b"0123456789abcdef"):
+        self.private, self.auth = private or ec.generate_private_key(ec.SECP256R1()), auth
+        self.public = raw(self.private.public_key())
+        self.sub = {"endpoint": f"https://web.push.apple.com/{name}", "keys": {"p256dh": b64(self.public), "auth": b64(auth)}}
+
+    def read(self, body):
+        salt, n = body[:16], body[20]
+        sender, secret = body[21:21 + n], body[21 + n:]
+        shared = self.private.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), sender))
+        ikm = derive(shared, self.auth, b"WebPush: info\0" + self.public + sender, 32)
+        text = AESGCM(derive(ikm, salt, b"Content-Encoding: aes128gcm\0", 16)).decrypt(derive(ikm, salt, b"Content-Encoding: nonce\0", 12), secret, None)
+        return text.rstrip(b"\0")[:-1]
+
+
+class PushTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.push = Push(Store(self.tmp.name + "/x.db"))
+
+    def test_encryption(self):
+        known = Phone(private=ec.derive_private_key(int.from_bytes(unb64("q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94"), "big"), ec.SECP256R1()), auth=unb64("BTBZMqHH6r4Tts7J_aSIgg"))
+        self.assertEqual(known.read(unb64("DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN")),
+                         b"When I grow up, I want to be a watermelon")  # Beispiel aus RFC 8291, Abschnitt 5
+        keys = known.sub["keys"]
+        self.assertEqual(known.read(encrypt("Kauf für 5 €".encode(), keys["p256dh"], keys["auth"])).decode(), "Kauf für 5 €")
+
+    def test_token(self):
+        t = self.push.token("https://web.push.apple.com/abc")
+        self.assertEqual(t, self.push.token("https://web.push.apple.com/xyz"))
+        head, body, sig = t.split(".")
+        sig, claims = unb64(sig), json.loads(unb64(body))
+        self.assertEqual(claims["aud"], "https://web.push.apple.com")
+        self.assertTrue(0 < claims["exp"] - time.time() < 86400)
+        key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), unb64(self.push.key))
+        key.verify(encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")), f"{head}.{body}".encode(), ec.ECDSA(hashes.SHA256()))
+        self.assertEqual(Push(self.push.store).key, self.push.key)
+
+    def test_devices(self):
+        a, b = Phone("a"), Phone("b")
+        for p in (a, b, a):
+            self.push.add(p.sub)
+        self.assertEqual(len(self.push.devices()), 2)
+        for url in ("http://web.push.apple.com/a", "https://192.168.0.1/a", "https://push.apple.com.boese.example/a", "https://web.push.apple.com:8443/a"):
+            with self.assertRaises(ValueError):
+                self.push.add({**a.sub, "endpoint": url})
+        with self.assertRaises(ValueError):
+            self.push.add({"endpoint": a.sub["endpoint"], "keys": {"p256dh": "AAAA", "auth": "AAAA"}})
+        got = []
+
+        def answer(req, timeout):
+            got.append(req)
+            if req.full_url.endswith("/a"):
+                raise urllib.error.HTTPError(req.full_url, 410, "", {}, None)
+            if len(got) == 1:
+                raise urllib.error.URLError("kein Netz")
+            return mock.MagicMock()
+        with mock.patch("urllib.request.urlopen", answer), mock.patch("time.sleep"):
+            result = self.push.send([{"title": "x"}], (1,))
+        self.assertEqual([bool(x) for x in result].count(True), 1)
+        self.assertEqual([d["endpoint"] for d in self.push.devices()], [b.sub["endpoint"]])
+        self.assertEqual(json.loads(b.read(got[1].data)), {"title": "x"})
+
+
 class LogoTest(unittest.TestCase):
     def test_logo_is_kept_and_retried(self):
         answers, asked, now = [OSError("kein Netz"), b"\xff\xd8\xffBild"], [], [NOW]
@@ -230,12 +302,25 @@ class LiveTest(Base):
         cls = type(self)
         n0 = self.s.store.q("SELECT COUNT(*) FROM trades")[0][0]
         day = day_of(self.now)
+        busy = [v for v, in self.s.store.q("SELECT vid FROM trades GROUP BY vid ORDER BY COUNT(*) DESC LIMIT 3")]
+        for vid in busy:
+            self.s.alert(vid, 5000, True)
+        sent, last = [], self.s.store.get("cursor")["ts"]
+        self.s.push.later = sent.extend
         for d in (day + 1, day + 2):
             for h in range(10, 19):
                 cls.now = at(d, h, 17)
                 self.s.cycle(cls.now, h == 10)
         live = self.s.store.q("SELECT vid,b,ts,sym,side,round(qty,5) FROM trades ORDER BY vid,b,ts,sym,side")
         self.assertGreater(len(live), n0)
+        # Jeder Live-Trade der gewählten Bots steht in genau einer Mitteilung, Rückgerechnetes in keiner
+        rows = self.s.store.q(f"SELECT side, px, pnl FROM trades WHERE b=? AND ts>? AND vid IN ({','.join('?' * len(busy))})", (BUDGETS.index(5000), last, *busy))
+        lines = [x for m in sent for x in m["body"].split("\n")]
+        self.assertGreater(len(rows), 0)
+        more = sum(int(x.split()[1]) for x in lines if x.startswith("und "))
+        self.assertEqual(sum(x.startswith(("Kauf ", "Verkauf ")) for x in lines) + more, len(rows))
+        self.assertEqual({m["budget"] for m in sent}, {5000})
+        self.assertTrue(all("Bot gesamt" in m["body"] for m in sent))
         other = Service(Path(self.tmp.name) / "other", self.y)
         other.open_store()
         other.configure(self.small)
@@ -474,6 +559,29 @@ class ServiceTest(Base):
         with self.assertRaises(KeyError):
             s.favorite("gibtsnicht", True)
 
+    def test_5b_messages_show_price_and_return(self):
+        s, vid = self.s, self.s.ranking(3000)[0]["vid"]
+        s.alert(vid, 3000, True)
+        s.alert(vid, 3000, True)
+        self.assertEqual(s.cfg["alerts"], [[vid, 3000]])
+        self.assertTrue(s.detail(vid, 3000)["alert"])
+        self.assertFalse(s.detail(vid, 5000)["alert"])
+        b, now = BUDGETS.index(3000), self.now
+        buy = (vid, b, now - 3600, "SAP.DE", "B", 10.0, 150.0, 1.0, None, "signal")
+        sell = (vid, b, now - 3600, "EUNL.DE", "S", 10.0, 110.0, 1.0, 98.0, "signal")  # Einstand 1.001 Euro
+        old = (vid, b, now - 2 * 86400, "SAP.DE", "B", 10.0, 150.0, 1.0, None, "signal")
+        other = (vid, b + 1, now, "SAP.DE", "B", 10.0, 150.0, 1.0, None, "signal")
+        m, = s.messages([old, sell, buy, other], now)
+        self.assertIn("3.000 €", m["title"])
+        a, c, total = m["body"].split("\n")
+        self.assertRegex(a, r"^Verkauf .* zu 110,00 €: \+9,8 % \(\+98,00 €\)$")
+        self.assertRegex(c, r"^Kauf SAP zu 150,00 €, für 1\.500,00 €$")
+        self.assertRegex(total, r"^Bot gesamt [+−]\d+,\d %$")
+        s.alert(vid, 3000, False)
+        self.assertEqual(s.messages([buy], now), [])
+        with self.assertRaises(ValueError):
+            s.alert("hold-EUNL.DE", 3000, True)
+
     def test_5c_sweetspot(self):
         s = self.s
         rows = s.ranking(3000, metric="sweet")
@@ -569,6 +677,16 @@ class ServiceTest(Base):
         self.assertEqual(call("/api/settings", {"fee": 2}, Origin="http://boese.example", **js)[0], 403)
         self.assertEqual(call("/api/settings", {"fee": -2}, **js)[0], 400)
         self.assertEqual(json.loads(call("/api/settings", {"fee": 1}, **js)[1]), {"ok": True, "rebuild": False})
+        https = {"Origin": "https://server.netz.ts.net:8443", "X-Forwarded-Host": "server.netz.ts.net:8443", **js}
+        phone = Phone()
+        self.assertEqual(call("/api/push-test", {}, **js)[0], 400)
+        self.assertEqual(call("/api/push-device", {"on": True, "sub": phone.sub}, **https)[0], 200)
+        self.assertEqual(call("/api/push-device", {"on": True, "sub": {"endpoint": "https://boese.example"}}, **js)[0], 400)
+        text = call("/api/settings")[1].decode()
+        self.assertEqual(json.loads(text)["push_devices"], 1)
+        self.assertNotIn("PRIVATE KEY", text)
+        self.assertEqual(call("/api/push-device", {"on": False, "endpoint": phone.sub["endpoint"]}, **js)[0], 200)
+        self.assertEqual(self.s.push.devices(), [])
         srv.shutdown()
         srv.server_close()
 

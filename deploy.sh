@@ -17,7 +17,7 @@ port() { sed -n 's/^SIMBROKER_PORT=//p' "$CONF" 2>/dev/null; }
 
 packages() {
   local missing=()
-  for p in python3 python3-numpy tzdata ca-certificates git iproute2; do
+  for p in python3 python3-numpy python3-cryptography tzdata ca-certificates git iproute2; do
     dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' || missing+=("$p")
   done
   if [ ${#missing[@]} -gt 0 ]; then

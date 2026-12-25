@@ -66,6 +66,7 @@ const ICONS = {
   home: "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
   charts: "M4 20V11M10 20V4M16 20v-7M22 20H2", market: "M3 17l6-6 4 4 8-9M15 6h6v6",
   heart: "M12 20.5S3.5 15.4 3.5 9.2A4.7 4.7 0 0 1 12 6.4a4.7 4.7 0 0 1 8.5 2.8c0 6.2-8.5 11.3-8.5 11.3z",
+  bell: "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 21h4",
   gear: "M4 7h10M18 7h2M4 17h2M10 17h10M16 7m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 17m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
 };
 const icon = (n) => s("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.9, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, s("path", { d: ICONS[n] }));
@@ -813,7 +814,7 @@ async function pageBot(vid, v) {
   };
   more.onclick = act(() => page(false));
   const post = (path, body, msg) => act(async () => { await api(path, body); toast(msg); await draw(); });
-  if (calm()) v.slot = [heart(vid, d.fav, d.name)];
+  if (calm()) v.slot = [d.cat !== "Vergleich" && bell(vid, d.budget, d.alert, d.name), heart(vid, d.fav, d.name)].filter(Boolean);
   const place = d.cat === "Vergleich" ? "Vergleichswert" : `Platz ${d.rank.rank} von ${d.field}`;
   const graph = (height) => explorer({ vid, name: calm() ? "Bot" : "Dieser Bot", ts: d.ts, eq: d.eq, bench: d.bench, live: d.live_from, budget: d.budget, height, full: true }, showTrades);
   const x = {
@@ -839,7 +840,7 @@ async function pageBot(vid, v) {
     foldCard(h("section", null, h("h2", null, "Bot verwalten"), x.actions)))];
   return [
     h("div", { style: "margin-bottom:12px" }, h("a.more", { href: "#/charts" }, "Zu den Charts")),
-    h("div.head", { style: "margin-bottom:12px" }, h("h1.name-row", { style: "flex-wrap:wrap" }, d.name, tag(d), d.paused && h("span.tag", null, "Pausiert"), heart(vid, d.fav, d.name)),
+    h("div.head", { style: "margin-bottom:12px" }, h("h1.name-row", { style: "flex-wrap:wrap" }, d.name, tag(d), d.paused && h("span.tag", null, "Pausiert"), d.cat !== "Vergleich" && bell(vid, d.budget, d.alert, d.name), heart(vid, d.fav, d.name)),
       x.actions),
     h("div.bar-row", null, budgetChips()),
     h("div.cols", { style: "margin-bottom:34px" },
@@ -871,6 +872,82 @@ async function pageMarket() {
   const fill = () => body.replaceChildren(...rows.filter((x) => (x.name + " " + x.sym + " " + x.kind).toLowerCase().includes(needle)).sort((a, b) => dir * (sort === "name" ? b.name.localeCompare(a.name) : (a[sort] ?? -1e9) - (b[sort] ?? -1e9))).map((x) => h("tr", null, h("td", null, h("a.name-row", { href: valLink(x.sym) }, badge(x), h("span", null, h("b.wrap", null, x.name), h("div.small.dim", null, x.kind)))), h("td.num", null, eur(x.px)), h("td.num." + tone(x.day), null, pct(x.day)), h("td.num." + tone(x.month), null, pct(x.month)), h("td.num." + tone(x.year), null, pct(x.year)), h("td.num", { title: "Strategien, die diesen Wert gerade halten" }, `${x.holders} von ${x.bots}`), h("td.desk", null, spark(x.spark.filter((v) => v != null))))));
   fill();
   return [h("div.head", null, h("h1", null, "Märkte"), h("input", { type: "search", placeholder: "Suchen", "aria-label": "Werte suchen", oninput: (e) => { needle = e.target.value.trim().toLowerCase(); fill(); } })), h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, cols.map(([k, t], i) => h("th" + (i ? ".num" : ""), null, h("button", { type: "button", style: "font-weight:600", onclick: () => { dir = sort === k ? -dir : -1; sort = k; fill(); } }, t))), h("th.desk"))), body))];
+}
+
+// ---------------------------------------------------------------- Mitteilungen
+/* Web Push braucht HTTPS, auf dem iPhone außerdem die App vom Home-Bildschirm.
+   Welche Bots melden, liegt auf dem Server. Ob dieses Gerät etwas bekommt, entscheidet seine Anmeldung. */
+const canPush = isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const worker = canPush ? navigator.serviceWorker.register("/sw.js") : null;
+worker?.catch(() => {});
+const device = {
+  sub: async () => (canPush ? (await worker).pushManager.getSubscription() : null),
+  async on() {
+    // Die Frage muss direkt aus dem Antippen kommen, sonst zeigt iOS sie nicht
+    if (await Notification.requestPermission() !== "granted") throw new Error("Mitteilungen sind für diese App gesperrt. Erlaube sie in den Einstellungen des Handys.");
+    await device.sign((await api("settings")).push_key);
+    localStorage.push = "1";
+  },
+  async sign(key) {
+    const reg = await worker, want = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    const old = sub && new Uint8Array(sub.options.applicationServerKey || []);
+    if (sub && (old.length !== want.length || old.some((x, i) => x !== want[i]))) { await sub.unsubscribe(); sub = null; } // Server neu aufgesetzt
+    sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
+    await api("push-device", { on: true, sub: sub.toJSON() });
+  },
+  async off() {
+    const sub = await device.sub();
+    localStorage.push = "0";
+    if (!sub) return;
+    await api("push-device", { on: false, endpoint: sub.endpoint });
+    await sub.unsubscribe();
+  },
+  /** Beim Start: Anmeldungen laufen still ab, deshalb erneuern */
+  async renew() {
+    if (canPush && localStorage.push === "1" && Notification.permission === "granted") await device.sign((await api("settings")).push_key);
+  },
+};
+/** Glocke: Käufe und Verkäufe dieses Bots mit diesem Startbudget melden */
+function bell(vid, budget, on, name) {
+  const b = h("button.heart.bell" + (on ? ".on" : ""), { type: "button", "aria-pressed": String(on), "aria-label": `Mitteilungen für ${name} mit ${kilo(budget)}` }, icon("bell"));
+  b.onclick = act(async () => {
+    let blocked;
+    if (!on && canPush && Notification.permission !== "denied" && localStorage.push !== "0" && !await device.sub()) await device.on().catch((e) => (blocked = e.message));
+    await api("alert", { vid, budget, on: !on });
+    on = !on;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+    toast(!on ? "Keine Mitteilungen mehr für diesen Bot" : blocked || (await device.sub() ? `Käufe und Verkäufe mit ${kilo(budget)} kommen als Mitteilung` : "Ausgewählt. Schalte Mitteilungen für dieses Gerät noch in den Einstellungen ein."));
+  });
+  return b;
+}
+async function pushCard(c) {
+  const sub = await device.sub().catch(() => null), ios = /iPhone|iPad/.test(navigator.userAgent);
+  const test = h("button.btn", { type: "button", disabled: !sub, onclick: act(async () => { await api("push-test", {}); toast("Testmitteilung gesendet"); }) }, "Test senden");
+  const sw = h("input", { type: "checkbox", role: "switch", checked: Boolean(sub), "aria-label": "Mitteilungen auf diesem Gerät", onchange: async (e) => {
+    const box = e.target, want = box.checked;
+    box.disabled = true;
+    try { await (want ? device.on() : device.off()); toast(want ? "Dieses Gerät bekommt jetzt Mitteilungen" : "Keine Mitteilungen mehr auf diesem Gerät"); }
+    catch (x) { box.checked = !want; toast(x.message); }
+    box.disabled = false;
+    test.disabled = !box.checked;
+  } });
+  const setup = !isSecureContext ? h("div", { style: "display:grid;gap:8px;margin-top:10px" }, h("p.small", null, "Mitteilungen gehen nur über eine HTTPS-Adresse. Führe dafür einmal auf dem Server aus:"), h("p.small", null, h("code", null, "cd ~/sim_broker && sudo bash https.sh")),
+      h("p.small.dim", null, "Das Skript zeigt dir die neue Adresse. Öffne sie in Safari, füge sie über Teilen zum Home-Bildschirm hinzu und schalte hier die Mitteilungen ein."))
+    : !canPush ? h("p.small", { style: "margin-top:10px" }, ios ? "Füge die Seite in Safari über Teilen zum Home-Bildschirm hinzu und öffne sie von dort. Erst dann erlaubt das iPhone Mitteilungen." : "Dieser Browser unterstützt keine Mitteilungen.")
+    : [h("div.field", null, h("label", null, "Auf diesem Gerät"), h("label.switch", null, sw)), h("div.actions", { style: "margin:6px 0 4px" }, test)];
+  const bots = c.alerts.map((x) => {
+    const budget = x.budget ?? state.budget;
+    return h("div.line", null, h("a.grow", { href: botLink(x.vid) }, h("div.name-row", null, h("span.cut", null, x.name), tag(x)), h("div.small.dim", null, kilo(budget))),
+      h("label.switch", null, h("input", { type: "checkbox", role: "switch", checked: x.budget != null, "aria-label": `${x.name} mit ${kilo(budget)}`, onchange: async (e) => {
+        const box = e.target;
+        try { await api("alert", { vid: x.vid, budget, on: box.checked }); } catch (err) { box.checked = !box.checked; toast(err.message); }
+      } })));
+  });
+  return h("section.card", { id: "mitteilungen" }, h("h2", null, "Mitteilungen aufs Handy"), h("p.dim.small", null, "Meldet Käufe und Verkäufe der gewählten Bots mit Preis und Rendite."), setup,
+    h("h3", { style: "margin-top:16px" }, "Bots"), bots, h("p.dim.small", { style: "margin-top:8px" }, "Hier stehen auch deine Favoriten. Weitere Bots wählst du mit der Glocke auf ihrer Seite."));
 }
 
 const OPTIONS = { takt: { 1: "täglich", 5: "wöchentlich", 21: "monatlich" }, pool: { alle: "Aktien und große ETFs", aktien: "nur Aktien", etf: "große ETFs", rohstoffe: "nur Rohstoffe", breit: "alle ETFs, Anleihen und Rohstoffe" }, risiko: { 0: "nein", 1: "ja" } };
@@ -906,10 +983,6 @@ async function pageSettings(_, v) {
     }), h("label", null, "Hebel", h("select", { onchange: (e) => (draft.lev = +e.target.value) }, [1, 2, 3].map((x) => h("option", { value: String(x), selected: x === draft.lev }, x === 1 ? "ohne" : x + "×")))));
   };
   drawForm();
-  // Mitteilungen
-  const url = h("input.wide", { type: "text", value: c.push_url, placeholder: "https://ntfy.sh/mein-geheimer-name", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "aria-label": "ntfy-Adresse" });
-  const pb = h("select", { "aria-label": "Budget für Mitteilungen" }, BUDGETS.map((b) => h("option", { value: String(b), selected: b === c.push_budget }, eur(b, 0))));
-  const pushOn = h("input", { type: "checkbox", role: "switch", checked: c.push_on });
   // Speicher
   const mb = (x) => (x > 1e9 ? N1.format(x / 1e9) + " GB" : N0.format(x / 1e6) + " MB");
   const path = h("input.wide", { type: "text", value: c.storage.default ? "" : c.storage.path, placeholder: "/mnt/hdd/sim-broker", autocapitalize: "off", autocorrect: "off", spellcheck: "false", "aria-label": "Neuer Speicherort" });
@@ -951,17 +1024,14 @@ async function pageSettings(_, v) {
     h("section.card", { id: "variante" }, h("h2", null, "Eigene Variante"), h("select.wide", { "aria-label": "Strategie", onchange: (e) => { draft.family = e.target.value; draft.params = {}; drawForm(); } }, Object.entries(c.families).map(([k, f]) => h("option", { value: k, selected: k === draft.family }, f.name))), h("div", { style: "height:10px" }), desc, grid,
       h("button.btn.main", { type: "button", onclick: act(async () => { const r = await api("variant", draft); toast("Variante wird zurückgerechnet"); state.await = r.vid; state.awaitFrom = status.version; tick(); }) }, "Mit allen Budgets starten"),
       c.custom.length > 0 && h("div", { style: "margin-top:16px" }, h("h3", null, "Deine Varianten"), c.custom.map((x) => h("a.line", { href: botLink(x.vid) }, h("div.grow.name-row", null, x.name, tag(x)))))),
-    h("section.card", null, h("h2", null, "Mitteilungen aufs iPhone"), h("p.dim.small", null, "Meldet neue Orders des Spitzenreiters und Wechsel auf Platz 1. Dafür die kostenlose App ntfy laden, dort einen schwer zu erratenden Namen abonnieren und ihn hier eintragen."),
-      field("Mitteilungen senden", h("label.switch", null, pushOn)), field("Spitzenreiter mit Startbudget", pb), h("div", { style: "margin:6px 0 12px" }, url),
-      h("div.actions", null, h("button.btn.main", { type: "button", onclick: act(async () => { await api("settings", { push_url: url.value.trim(), push_on: pushOn.checked, push_budget: +pb.value, leverage: state.lev }); toast("Gespeichert"); }) }, "Speichern"),
-        h("button.btn", { type: "button", onclick: act(async () => { await api("settings", { push_url: url.value.trim() }); await api("push-test", {}); toast("Testmitteilung gesendet"); }) }, "Test senden"))),
+    await pushCard(c),
     h("section.card", null, h("h2", null, "Speicherort"), h("div.line", null, h("div.grow", null, h("div.cut", null, c.storage.path), h("div.small.dim", null, `${mb(c.storage.bytes)} belegt, ${mb(c.storage.free)} frei`))),
       h("p.dim.small", { style: "margin:4px 0 10px" }, "Kurse, Verläufe und Trades auf eine andere Platte verschieben. Das Original wird erst gelöscht, wenn die Kopie geprüft ist."), path,
       h("div.actions", { style: "margin-top:12px" }, h("button.btn.main", { type: "button", onclick: moveTo(() => path.value.trim()) }, "Daten verschieben"), !c.storage.default && h("button.btn", { type: "button", onclick: moveTo(() => "") }, "Zurück zum Standard"))),
     h("section.card", null, h("h2", null, "Aktien, ETFs und Rohstoffe"), h("p.dim.small", { style: "margin-bottom:6px" }, "Änderungen gelten nach dem Neurechnen. Eigene Werte brauchen das Yahoo-Kürzel einer Notierung in Euro."), seek, list,
       h("div.actions", { style: "margin:14px 0" }, sym, sname, kind, h("button.btn", { type: "button", onclick: () => { const v = sym.value.trim().toUpperCase(); if (!v) return toast("Bitte ein Kürzel eingeben"); form.extra.push({ sym: v, name: sname.value.trim() || v, kind: kind.value }); sym.value = sname.value = ""; fillSyms(); } }, "Hinzufügen")),
       h("button.btn.main", { type: "button", onclick: ask("Wirklich alles neu rechnen?", apply) }, "Speichern und neu rechnen"))];
-  const look = h("section.card", null, h("h2", null, "Darstellung"), field("Heller Modus", toggle("", document.documentElement.dataset.theme === "light", (on) => { localStorage.theme = document.documentElement.dataset.theme = on ? "light" : "dark"; themeColor(); })), field("Hebel-Bots anzeigen", toggle("", state.lev, (v) => { setLev(v); api("settings", { leverage: v }).catch((e) => toast(e.message)); })));
+  const look = h("section.card", null, h("h2", null, "Darstellung"), field("Heller Modus", toggle("", document.documentElement.dataset.theme === "light", (on) => { localStorage.theme = document.documentElement.dataset.theme = on ? "light" : "dark"; themeColor(); })), field("Hebel-Bots anzeigen", toggle("", state.lev, setLev)));
   look.append(field("Neues Handy-Design", toggle("", document.documentElement.dataset.design === "neu", (on) => { localStorage.design = document.documentElement.dataset.design = on ? "neu" : "alt"; themeColor(); draw(); }), "Aus zeigt auf dem iPhone wieder die bisherige Ansicht."));
   const asof = h("p.small.dim", null, `${status.asof ? `Kurse von ${when(status.asof, true)}. ` : ""}${status.phase === "ok" && status.text !== "Aktuell" ? status.text : ""}`);
   if (calm()) return [h("div.settings", null, foldCard(look, true), cards.map((x) => foldCard(x, x.id === "variante" && jump)), asof)];
@@ -1117,6 +1187,17 @@ for (const t of ["touchstart", "touchmove"]) document.addEventListener(t, () => 
 for (const t of ["touchend", "touchcancel"]) document.addEventListener(t, (e) => { if (!e.touches.length) touched = 0; }, { passive: true, capture: true });
 narrow.addEventListener("change", () => draw());
 document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+/** Aus einer Mitteilung zum Bot, gleich mit dem passenden Startbudget */
+const pickBudget = (b) => { if (BUDGETS.includes(+b)) save("budget", +b); };
+if (canPush) navigator.serviceWorker.addEventListener("message", ({ data }) => {
+  if (!data?.vid) return;
+  pickBudget(data.budget);
+  parse(botLink(data.vid)).key === view.key ? draw() : visit(botLink(data.vid));
+});
+if (location.search) {
+  pickBudget(new URLSearchParams(location.search).get("budget"));
+  history.replaceState(history.state, "", location.pathname + location.hash);
+}
 {
   const st = history.state, hash = location.hash.length > 2 ? location.hash : homeLink(), at = parse(hash);
   let v;
@@ -1130,3 +1211,4 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) tick
   show(v);
 }
 tick();
+device.renew().catch(() => {});
