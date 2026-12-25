@@ -52,6 +52,9 @@ GROUPS = {
         ("ARGX.BR", "Argenx", "stock", 7), ("NOKIA.HE", "Nokia", "stock", 6), ("NOV.DE", "Novo Nordisk", "stock", 9),
         ("NOT.DE", "Novartis", "stock", 12), ("ZEG.DE", "AstraZeneca", "stock", 12),
         ("BSP.DE", "BAE Systems", "stock", 12),
+        # Frühere und heutige Mitglieder des Euro Stoxx 50, die sonst in der Rückrechnung fehlten
+        ("RI.PA", "Pernod Ricard", "stock", 6), ("BN.PA", "Danone", "stock", 5), ("AD.AS", "Ahold Delhaize", "stock", 5),
+        ("NDA-FI.HE", "Nordea", "stock", 6), ("SGO.PA", "Saint-Gobain", "stock", 5), ("WKL.AS", "Wolters Kluwer", "stock", 5),
     ],
     "USA": [
         ("APC.DE", "Apple", "stock", 7), ("MSF.DE", "Microsoft", "stock", 7), ("NVD.DE", "NVIDIA", "stock", 7),
@@ -94,6 +97,11 @@ GROUPS = {
         ("NMM.DE", "Newmont", "stock", 12), ("ABR0.DE", "Barrick", "stock", 12), ("LIN.DE", "Linde", "stock", 12),
         ("22UA.DE", "BioNTech", "stock", 10), ("8GM.DE", "General Motors", "stock", 13),
         ("FMC1.DE", "Ford", "stock", 13),
+        # Mitglieder des S&P 100, die sonst in der Rückrechnung fehlten
+        ("CSA.DE", "Accenture", "stock", 14), ("BRM.DE", "Bristol-Myers Squibb", "stock", 13), ("CQD.DE", "Charter Communications", "stock", 14),
+        ("CPA.DE", "Colgate-Palmolive", "stock", 13), ("CVS.DE", "CVS Health", "stock", 13), ("DAP.DE", "Danaher", "stock", 13),
+        ("KHNZ.DE", "Kraft Heinz", "stock", 13), ("KTF.DE", "Mondelez", "stock", 13), ("2M6.DE", "Medtronic", "stock", 13),
+        ("MMM.DE", "3M", "stock", 13), ("SWG.DE", "Charles Schwab", "stock", 14), ("DYH.DE", "Target", "stock", 14), ("UNP.DE", "Union Pacific", "stock", 14),
     ],
     "Aktien-ETFs": [
         ("EUNL.DE", "MSCI World ETF", "etf", 2), ("VWCE.DE", "FTSE All-World ETF", "etf", 2),

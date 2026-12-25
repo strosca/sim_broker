@@ -1,12 +1,14 @@
 """Kein Signal darf Kurse aus der Zukunft kennen."""
 import unittest
 import zlib
+from datetime import date
 from unittest import mock
 
 import numpy as np
 
 from simbroker import ideas, labs
-from simbroker.market import REPORT_LAG, Market, at, parse_reports
+from simbroker.market import REPORT_LAG, Market, at, daily_prices, parse_reports
+from simbroker.members import LISTED, SPANS, windows
 from simbroker.strategies import Variant, compute, defaults, every, figures, marks
 from simbroker.universe import UNIVERSE
 
@@ -18,7 +20,7 @@ def yearly(sym, first, last):
                                                                None if zlib.crc32(sym.encode()) % 5 == 0 else rng.uniform(0.1, 0.6), rng.uniform(0, 0.6))]]
 
 
-def world(ndays=560, hdays=250, cut=0):
+def world(ndays=560, hdays=250, cut=0, member=None):
     """Zufallskurse; cut entfernt die letzten Tage und muss alles davor unverändert lassen."""
     syms = [u[0] for u in UNIVERSE]
     N = len(syms)
@@ -35,7 +37,7 @@ def world(ndays=560, hdays=250, cut=0):
     day = lambda x, f: f(x[:n * 9].reshape(n, 9, N), 1)
     return Market(syms, [u[2] for u in UNIVERSE], ts[s], o[s], h[s], l[s], c[s], days[:n],
                   day(h, np.max), day(l, np.min), c[:n * 9].reshape(n, 9, N)[:, -1],
-                  reports={j: yearly(u[0], days[0], days[n - 1]) for j, u in enumerate(UNIVERSE) if u[2] == "stock"})
+                  reports={j: yearly(u[0], days[0], days[n - 1]) for j, u in enumerate(UNIVERSE) if u[2] == "stock"}, member=member)
 
 
 class Causality(unittest.TestCase):
@@ -96,7 +98,112 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(bought, {"breit", "rohstoffe"})
 
 
+class MemberTest(unittest.TestCase):
+    def test_a_value_is_bought_only_while_it_is_a_member(self):
+        syms = [u[0] for u in UNIVERSE if u[2] == "stock"]
+        d = world().days
+        a, z = int(d[330]), int(d[480])
+        member = {s: [(a, z)] if i % 2 else [(z, 10 ** 7)] for i, s in enumerate(syms)}
+        m = world(member=member)
+        vs = [v for v in defaults() if v.lev == 1 and v.cat not in ("Vergleich", "Saison") and v.family not in ("faber", "volmarkt", "residual", "blend")]
+        early, late = (np.array([s in member and i(member[s]) for s in m.syms]) for i in (lambda x: x[0][0] == a, lambda x: x[0][0] == z))
+        bought = 0
+        for vid, s in compute(m, vs).items():
+            t = m.days if len(s.W) == len(m.days) else np.array([m.days[max(0, np.searchsorted(m.days, x) - 1)] for x in m.bar_day])
+            with self.subTest(vid):
+                # Bis zum nächsten Entscheidungstermin darf ein Bot halten, neu kaufen nicht
+                new = np.zeros_like(s.W, bool)
+                new[1:] = (s.W[1:] > 0) & (s.W[:-1] == 0)
+                self.assertFalse(new[np.ix_((t < a) | (t >= z), early)].any())
+                self.assertFalse(new[np.ix_(t < z, late)].any())
+                bought += new[:, early | late].any()
+        self.assertGreater(bought, 40)
+
+    def test_spans(self):
+        kind = {u[0]: u[2] for u in UNIVERSE}
+        self.assertEqual({s for s in SPANS if kind.get(s) != "stock"}, {"1COV.DE"})
+        for s, spans in SPANS.items():
+            self.assertTrue(all(a < z for a, z in spans), s)
+            self.assertEqual(spans, sorted(spans), s)
+        held = lambda s, day: any(a <= day < z for a, z in windows(s))
+        day = lambda *d: date(*d).toordinal()
+        self.assertFalse(held("PTX.DE", day(2025, 3, 23)))
+        self.assertTrue(held("PTX.DE", day(2025, 3, 24)))
+        self.assertFalse(held("FMC1.DE", day(2025, 3, 24)))
+        self.assertFalse(held("AIXA.DE", LISTED - 1))  # stand nie in einem Leitindex
+        self.assertTrue(held("AIXA.DE", LISTED))
+
+    def test_rarely_traded_values_are_left_alone(self):
+        m = world()
+        c = m.C.copy()
+        j = m.col["SAP.DE"]
+        c[np.arange(len(c)) % 9 != 0, j] = np.nan  # eine Kerze am Tag
+        m = Market(m.syms, m.kinds, m.ts, m.O, m.H, m.L, c, m.days, m.dH, m.dL, m.dC)
+        ok = m.pool("aktien")
+        self.assertFalse(ok[m.days >= m.bar_day[0] + 30, j].any())
+        self.assertTrue(ok[-1, m.col["SIE.DE"]])
+
+
+class DailyPriceTest(unittest.TestCase):
+    def rows(self, n=40):
+        px = 100 * np.exp(np.cumsum(np.random.default_rng(5).normal(0, 0.01, n)))
+        d = np.arange(1000, 1000 + n)
+        return np.stack([d, px * 1.01, px * 0.99, px], 1), np.stack([d, px * 1.01, px * 0.99, px, np.ones(n), np.full(n, 1e4)], 1), px
+
+    def test_wrong_scale_does_not_look_like_a_gain(self):
+        h, d, px = self.rows()
+        d[:25, 1:4] /= 2  # Yahoo rechnet bis Tag 25 mit dem halben Kurs
+        _, _, _, c, raw, turn, extra = daily_prices(h, d, [])
+        np.testing.assert_allclose(c[1:] / c[:-1], px[1:] / px[:-1])
+        np.testing.assert_allclose(raw, px)
+        self.assertEqual(extra, [])
+
+    def test_spin_off_is_paid_out(self):
+        h, d, px = self.rows()
+        h[:20, 1:] *= 1.25  # vor der Abspaltung war die Aktie 25 % mehr wert, nur der Tageskurs ist angepasst
+        _, _, _, c, raw, _, extra = daily_prices(h, d, [])
+        np.testing.assert_allclose(c, px)
+        np.testing.assert_allclose(raw, h[:, 3])
+        (day, amt), = extra
+        self.assertEqual(day, 1020)
+        self.assertAlmostEqual(amt, 0.25 * px[20])
+        self.assertEqual(daily_prices(h[:24], d[:24], [])[-1], [])  # nach vier Tagen noch nicht bestätigt
+
+    def test_single_bad_day_and_missing_days(self):
+        h, d, px = self.rows()
+        d[10, 1:4] *= 1.3
+        _, _, _, c, _, _, extra = daily_prices(h, np.delete(d, [5, 6], 0), [])
+        np.testing.assert_allclose(c, px)
+        self.assertEqual(extra, [])
+
+    def test_dividends(self):
+        h, d, px = self.rows()
+        _, _, _, c, raw, _, _ = daily_prices(h, d, [(1030, 2.0)])
+        self.assertAlmostEqual(c[30] / c[29], px[30] / (px[29] - 2.0))  # Dividende zählt als Ertrag
+        np.testing.assert_allclose(raw, px)
+        d[:, 4] = 0  # alter Bestand ist schon bereinigt
+        np.testing.assert_allclose(daily_prices(h, d, [(1030, 2.0)])[3], px)
+
+    def test_future_does_not_change_the_past(self):
+        h, d, _ = self.rows()
+        h[:20, 1:] *= 1.25
+        d[30:, 1:4] *= 1.5
+        full = daily_prices(h, d, [])
+        for n in range(8, 40):
+            part = daily_prices(h[:n], d[:n], [])
+            for a, b in zip(full[:6], part[:6]):
+                np.testing.assert_allclose(a[:n], b)
+
+
 class ReportTest(unittest.TestCase):
+    def test_book_value_uses_the_price_of_that_day(self):
+        m = world()
+        j = next(iter(m.reports))
+        m.reports = {j: [(int(m.days[100]), None, 50.0, 0.2, 0.3, 0.1)]}
+        m.dU = m.dC * 2
+        t = int(np.searchsorted(m.days, m.days[100] + REPORT_LAG))
+        self.assertAlmostEqual(figures(m, "d")["buch"][t, j], 50.0 / m.dU[t, j])
+
     def test_reports_count_only_after_the_waiting_time(self):
         m = world()
         j = next(iter(m.reports))

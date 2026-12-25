@@ -12,16 +12,17 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import explain, ideas, labs, risk
+from . import explain, ideas, labs, luck, risk
 from .about import About
 from .company import ABOUT
 from .fine import SPAN, Grid
 from .engine import Book, Exchange, plan, replay
+from .members import LISTED, OPEN, windows
 from .push import Push
 from .market import REPORT_LAG, DELAY, HOUR, Feed, Market, Refused, at, bar_done, day_of, last_done, local, market_open, next_bar
 from .store import Store, pack, unpack
 from .strategies import Signal, Variant, compute, defaults, figures, marks
-from .universe import BENCHMARK, BUDGETS, UNIVERSE
+from .universe import BENCHMARK, BUDGETS, REGION, UNIVERSE
 
 log = logging.getLogger("service")
 SETTINGS = {"months": 12, "fee": 1.0, "spread": 1.0, "rate": 6.0, "extra": [], "off": [], "favs": [],
@@ -31,6 +32,7 @@ POLL = 900
 B = len(BUDGETS)
 BENCH = Variant("hold", {"wert": BENCHMARK}).vid
 DB = "simbroker.db"
+RULES = 2  # Hochzählen, wenn sich die Rechenregeln so ändern, dass alte Verläufe nicht mehr vergleichbar sind
 
 
 @contextmanager
@@ -146,6 +148,15 @@ class Service:
         base.update({e["sym"]: (e["name"], e["kind"], 8) for e in self.cfg["extra"]})
         return base
 
+    def members(self):
+        """Je Aktie die Zeiträume, in denen Bots sie kaufen dürfen. Eigene Werte erst ab dem Tag, an dem sie dazukamen."""
+        out = {s: windows(s) for s, _, kind, _ in UNIVERSE if kind == "stock"}
+        out.update({e["sym"]: [(e.get("since", LISTED), OPEN)] for e in self.cfg["extra"]})
+        return out
+
+    def us(self, syms):
+        return [REGION.get(s) == "USA" for s in syms]
+
     def stocks(self):
         return [s for s, x in self.info().items() if x[1] == "stock"]
 
@@ -236,7 +247,7 @@ class Service:
         einen Teil der Werte geladen und kommen beim nächsten Abruf vollständig dazu.
         """
         cur = self.store.get("cursor")
-        if cur:
+        if cur and self.store.get("rules") == RULES:
             with self.work:
                 self.step(min(now, cur["ts"] + HOUR + DELAY), loud=True)
             if self.m is not None:
@@ -249,6 +260,11 @@ class Service:
         self.feed.refresh(list(info), daily=daily, progress=lambda i, n, s: loud and self.say(
             "data", f"Lädt echte Kurse: {info[s][0]}", i / n * 50), since=self.since(now))
         self.widen(list(info), now)
+        if self.store.get("rules") != RULES:
+            if self.store.get("cursor"):
+                log.info("Rechenregeln geändert, rechne neu")
+                self.wipe()
+            self.store.set("rules", RULES)
         waiting = not self.reports_ready()
         reports = self.feed.refresh_reports(self.stocks(), now, lambda i, n, s: loud and self.say(
             "data", f"Lädt Jahresberichte: {info[s][0]}", 50 + i / n * 10))
@@ -303,7 +319,7 @@ class Service:
         info = self.info()
         if loud:
             self.say("signals", "Berechnet Signale", 60)
-        m = Market.load(self.store, info, now)
+        m = Market.load(self.store, info, now, self.members())
         if m is None:
             return
         # Bots nach Firmenzahlen erst nachrechnen, wenn fast alle Zahlen da sind, sonst stimmt ihre Historie nicht
@@ -321,10 +337,10 @@ class Service:
         new = [v for v in vs if v.vid not in saved]
         rows, trades, parts, live = [], [], {}, []
         last_day = cur["day"] if cur else 0
-        cfg = (self.cfg["fee"], self.cfg["rate"] / 100)
+        cfg = (self.cfg["fee"], self.cfg["rate"] / 100, self.us(m.syms))
 
         if old:
-            book = Book.join([self.revive(saved[v.vid], m) for v in old])
+            book = Book.join([self.revive(saved[v.vid], m, v.vid, cur["ts"], trades) for v in old])
             ex = Exchange(m, old, sig, book, spread, *cfg)
             ts, eqs, last_day = replay(m, ex, int(np.searchsorted(m.ts, cur["ts"], "right")), cur["day"])
             rows += [(v.vid, t, e[i].astype(np.float32).tobytes()) for t, e in zip(ts, eqs) for i, v in enumerate(old)]
@@ -365,7 +381,7 @@ class Service:
             self.load_equity()
         self.notify(live, now)
 
-    def revive(self, blob, m):
+    def revive(self, blob, m, vid, ts, trades):
         """Gespeicherten Zustand auf die aktuelle Werteliste übertragen und Splits anwenden."""
         z = unpack(blob)
         N = len(m.syms)
@@ -376,8 +392,15 @@ class Service:
             if s in m.col:
                 for k in Book.F3:
                     out[k][:, m.col[s]] = z[k][:, j]
-            elif (z["qty"][:, j] > 0).any():  # Wert liefert keine Kurse mehr: zum Einstand auflösen
-                out["cash"] = out["cash"] + z["qty"][:, j] * z["avg"][:, j]
+            elif (z["qty"][:, j] > 0).any():  # nicht mehr in der Werteliste: zum letzten bekannten Kurs verkaufen
+                q, avg, fee = z["qty"][:, j], z["avg"][:, j], self.cfg["fee"]
+                last = self.store.q("SELECT c FROM bars_h WHERE sym=? AND ts<=? ORDER BY ts DESC LIMIT 1", (s, ts))
+                px, held = np.full(B, last[0][0]) if last else avg, q > 0
+                pnl = np.where(held, q * (px - avg) - fee, 0)
+                out["cash"] = out["cash"] + np.where(held, q * px - fee, 0)
+                for k, x in (("fees", fee * held), ("count", held), ("sells", held), ("wins", pnl > 0)):
+                    out[k] = out[k] + x
+                trades += [(vid, int(b), ts, s, "S", float(q[b]), float(px[b]), fee, float(pnl[b]), "gone") for b in np.flatnonzero(held)]
         for s, r in self.store.q("SELECT sym, ratio FROM splits WHERE applied=0"):
             if s in m.col:
                 out["qty"][:, m.col[s]] *= r
@@ -488,6 +511,29 @@ class Service:
         rank[order] = np.arange(1, len(s) + 1)
         return rank
 
+    def luck(self, b, period):
+        """Je Bot die Spanne, in der 90 von 100 Zufallsdepots im selben Zeitraum liegen, sonst None."""
+        key = ("luck", b, period)
+        if key not in self.rank_cache:
+            idx, out = self.day_idx, []
+            first = int(np.searchsorted(self.m.days, day_of(int(self.ts[0]))))
+            start = np.searchsorted(idx, np.searchsorted(self.ts, self.book.start[:, b], "right") - 1)
+            for i, v in enumerate(self.vs):
+                c = luck.choice(v)
+                if c is None:
+                    out.append(None)
+                    continue
+                if ("path", *c) not in self.rank_cache:
+                    self.rank_cache["path", *c] = luck.paths(self.m, first, *c)
+                path = self.rank_cache["path", *c]
+                k = int(start[i]) if period == "live" else self._base(period, len(idx) - 1)
+                at_ = ("band", c, k, v.lev)
+                if at_ not in self.rank_cache:
+                    self.rank_cache[at_] = [num(x) for x in luck.band(path, min(k + 1, path.shape[1] - 1), v.lev, self.cfg["rate"] / 100)]
+                out.append(self.rank_cache[at_])
+            self.rank_cache[key] = out
+        return self.rank_cache[key]
+
     def ranking(self, budget, period="all", metric="ret", lev=True, cat=None, back=1, max_risk=7, beat=False):
         b = BUDGETS.index(budget)
         now = self.current()
@@ -508,7 +554,7 @@ class Service:
         k = self._base(period, D.shape[1] - 1)
         first = np.full((len(D), 1), float(BUDGETS[b])) if k < 0 else D[:, k:k + 1]
         dd = self.setback(np.concatenate([first, D[:, k + 1:-1], now[:, b:b + 1]], 1))
-        names, out = self.names(), []
+        names, out, chance = self.names(), [], self.luck(b, period)
         for i in np.argsort(rank):
             if not mask[i]:
                 continue
@@ -518,6 +564,7 @@ class Service:
                         "rank": int(rank[i]), "prev": int(prev[i]) if prev is not None else None,
                         "ret": num(r[i]), "score": num(s[i]), "equity": num(now[i, b]), "best": int(min(best[i], rank[i] if period == "all" and metric == "ret" else best[i])),
                         "days10": int(days10[i]), "trades": int(self.book.count[i, b]), "paused": bool(self.book.paused[i, b]),
+                        "bench": num(r[bench]) if bench is not None else None, "luck": chance[i], "since": int(self.book.start[i, b]),
                         "risk": int(klass[i]), "stars": int(stars[i]), "setback": num(dd[i]),
                         "spark": [round(float(x), 1) for x in line[:: max(1, len(line) // 30)]] + [round(float(line[-1]), 1)]})
         return out
@@ -1124,7 +1171,8 @@ class Service:
                         raise ValueError("Ungültiges Kürzel")
                     if sym in {s for s, *_ in UNIVERSE}:
                         raise ValueError(f"{sym} ist schon in der Liste")
-                    ex.append({"sym": sym, "name": str(e.get("name") or sym)[:40], "kind": e["kind"] if e.get("kind") in ("stock", "etf", "safe", "raw", "more") else "stock"})
+                    since = next((x.get("since", LISTED) for x in self.cfg["extra"] if x["sym"] == sym), day_of(time.time()))
+                    ex.append({"sym": sym, "since": since, "name": str(e.get("name") or sym)[:40], "kind": e["kind"] if e.get("kind") in ("stock", "etf", "safe", "raw", "more") else "stock"})
                 c[k] = ex
         dirty = any(c[k] != self.cfg[k] for k in ("months", "fee", "spread", "rate", "off", "extra"))
         self.cfg = c
@@ -1161,7 +1209,7 @@ class Service:
                     lines.append(f"Kauf {price}, für {'rund ' * early}{euro(qty * px)}")
                 else:
                     cost = qty * px - fee - pnl  # Einstand samt Kaufgebühr
-                    what = "Zwangsverkauf" if reason == "knockout" else "Verkauf"
+                    what = {"knockout": "Zwangsverkauf", "gone": "Ausgebucht"}.get(reason, "Verkauf")
                     lines.append(f"{what} {price}: {'rund ' * early}{percent(pnl / cost if cost > 0 else 0)} ({euro(pnl, True)})")
             if len(mine) > MAX_LINES:
                 lines.append(f"und {len(mine) - MAX_LINES} weitere Trades")
@@ -1219,9 +1267,9 @@ class Service:
                     if t == ts:
                         px[j], now_open[j] = o, True
                 valid &= now_open
-            bar = SimpleNamespace(syms=m.syms, ts=[ts], O=px[None], valid=(valid & np.isfinite(px))[None])
+            bar = SimpleNamespace(syms=m.syms, ts=[ts], O=px[None], valid=(valid & np.isfinite(px))[None], cap=m.cap)
             spread = [info[s][2] * self.cfg["spread"] if start is None else 0 for s in m.syms]
-            ex = Exchange(bar, [self.vs[i]], self.sig, Book.join([self.book.part(i)]), spread, self.cfg["fee"], self.cfg["rate"] / 100)
+            ex = Exchange(bar, [self.vs[i]], self.sig, Book.join([self.book.part(i)]), spread, self.cfg["fee"], self.cfg["rate"] / 100, self.us(m.syms))
             ex._fill(0)
             out += ex.trades
         return out

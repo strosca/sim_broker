@@ -199,6 +199,25 @@ LIN.DE|linde.com|Größter Hersteller von Industriegasen der Welt.
 22UA.DE|biontech.de|Mainzer Biotechfirma. Entwickelt nach dem Corona-Impfstoff vor allem Mittel gegen Krebs.
 8GM.DE|gm.com|US-Autokonzern mit Chevrolet, Cadillac, Buick und GMC.
 FMC1.DE|ford.com|US-Autohersteller, der am meisten mit Pick-ups und Nutzfahrzeugen verdient.
+RI.PA|pernod-ricard.com|Zweitgrößter Spirituosenkonzern der Welt mit Marken wie Absolut, Jameson und Chivas Regal.
+BN.PA|danone.com|Französischer Lebensmittelkonzern für Joghurt, Wasser und Babynahrung, bekannt durch Activia, Actimel und Evian.
+AD.AS|aholddelhaize.com|Supermarktkonzern mit Albert Heijn in den Niederlanden und Ketten wie Stop & Shop und Food Lion in den USA.
+NDA-FI.HE|nordea.com|Größte Bank Nordeuropas mit Sitz in Helsinki. Betreut Privat- und Firmenkunden in Finnland, Schweden, Dänemark und Norwegen.
+SGO.PA|saint-gobain.com|Französischer Baustoffkonzern für Glas, Dämmung, Gips und Bauchemie.
+WKL.AS|wolterskluwer.com|Niederländischer Anbieter von Fachinformationen und Software für Ärzte, Anwälte und Steuerberater.
+CSA.DE|accenture.com|Einer der größten Berater für IT und Unternehmen der Welt.
+BRM.DE|bms.com|US-Pharmakonzern mit Schwerpunkt auf Krebs, Blutgerinnung und Immunkrankheiten.
+CQD.DE|charter.com|US-Kabelnetzbetreiber. Verkauft Internet, Fernsehen und Mobilfunk unter der Marke Spectrum.
+CPA.DE|colgatepalmolive.com|Konsumgüterkonzern für Zahnpasta, Seife, Reinigungsmittel und Tiernahrung.
+CVS.DE|cvshealth.com|US-Gesundheitskonzern mit Apotheken, dem Versicherer Aetna und der Verwaltung von Arzneimittelkosten.
+DAP.DE|danaher.com|Liefert Geräte und Material für Labore, Diagnostik und die Herstellung von Biotech-Medikamenten.
+KHNZ.DE|kraftheinzcompany.com|US-Lebensmittelkonzern, bekannt durch Ketchup, Soßen und Käse.
+KTF.DE|mondelezinternational.com|Hersteller von Süßwaren und Snacks wie Oreo, Milka und Toblerone.
+2M6.DE|medtronic.com|Einer der größten Medizintechnikkonzerne der Welt mit Herzschrittmachern, Insulinpumpen und Operationstechnik.
+MMM.DE|3m.com|US-Mischkonzern für Klebstoffe, Schleifmittel, Schutzausrüstung und Post-it-Zettel.
+SWG.DE|schwab.com|Großer US-Broker und Vermögensverwalter für Privatanleger.
+DYH.DE|target.com|US-Handelskette mit großen Kaufhäusern für Lebensmittel, Kleidung und Haushalt.
+UNP.DE|up.com|Betreibt eines der größten Güterbahnnetze der USA, vor allem im Westen des Landes.
 EUNL.DE|ishares.com|Rund 1.300 große Firmen aus Industrieländern in einem ETF, davon etwa 70 % aus den USA. Hier der Maßstab für alle Bots.
 VWCE.DE|vanguard.com|Mehrere Tausend Firmen aus Industrie- und Schwellenländern in einem ETF.
 SXR8.DE|ishares.com|Die 500 größten börsennotierten Firmen der USA.

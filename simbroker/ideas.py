@@ -147,7 +147,7 @@ def record(m, days, E, H, kinds, meta, bench):
         own = [i for i in best if not meta[i]]
         art = sum((H[[i for i in own if kinds[i] == k], t].any(0)).astype(int) for k in {kinds[i] for i in own}) if own else np.zeros(len(n), int)
         fwd = m.dC[r + AHEAD] / m.dC[r] - 1
-        stock = (m.kinds == "stock") & np.isfinite(fwd)
+        stock = m.pool("aktien")[r] & np.isfinite(fwd)
         for key, mask in (("some", n >= 3), ("broad", (n >= 4) & (art >= 3))):
             mask = mask & np.isfinite(fwd)
             if mask.any():

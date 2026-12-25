@@ -94,7 +94,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(503, {"error": s.status["text"]})
             budget = int(a.get("budget", 10000))
             lev = a.get("lev", "1") == "1"
-            period = a.get("period", "all")
+            period = a.get("period", "live")
             metric = a.get("metric", "ret")
             if budget not in BUDGETS or period not in PERIODS or metric not in ("ret", "sharpe", "adjusted", "sweet"):
                 raise ValueError("Ungültiger Filter")

@@ -16,14 +16,14 @@ from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fake import FakeYahoo
 
-from simbroker import risk
+from simbroker import luck, risk
 from simbroker.about import About, picture, relevant
 from simbroker.company import ABOUT
-from simbroker.engine import Book, Exchange
+from simbroker.engine import EARLY, Book, Exchange
 from simbroker.market import Feed, Market, Refused, Unusable, Yahoo, at, closed, day_of, local, next_bar, pack_days, parse_chart
 from simbroker.push import Push, b64, derive, encrypt, raw, unb64
 from simbroker.service import Service, euro
-from simbroker.store import Store
+from simbroker.store import Store, unpack
 from simbroker.strategies import Signal, Variant
 from simbroker.universe import BUDGETS, GROUPS
 from simbroker.web import serve
@@ -182,6 +182,39 @@ class ExchangeTest(unittest.TestCase):
         self.assertAlmostEqual(b.cash[0, 0], 20)
 
 
+    def test_us_shares_cost_more_while_new_york_sleeps(self):
+        prices = [100.0] * 9
+        ex, b = small(prices, prices, [1] * 9, fee=0, spread=10)
+        ex.wide = np.array([EARLY])
+        for i in range(2):
+            ex.bar(i)
+        self.assertAlmostEqual(ex.trades[0][6], 100 * (1 + EARLY * 0.001))  # 10 Uhr
+        ex, b = small(prices, prices, [0] * 6 + [1] * 3, fee=0, spread=10)
+        ex.wide = np.array([EARLY])
+        for i in range(8):
+            ex.bar(i)
+        self.assertAlmostEqual(ex.trades[0][6], 100.1)  # 16 Uhr, New York hat offen
+
+    def test_large_orders_are_capped(self):
+        ex, b = small([100, 100], [100, 100], [1, 1], fee=0, budgets=(1000.0, 50000.0))
+        ex.m.cap = lambda day: np.array([5000.0])
+        ex.bar(0)
+        ex.bar(1)
+        self.assertEqual([round(float(q), 6) for q in b.qty[0, :, 0]], [10, 50])
+
+    def test_vanished_value_is_sold_at_its_last_price(self):
+        ex, b = small([100, 100, 80, np.nan], [100, 100, 80, np.nan], [1, 1, 1, 1], fee=0)
+        for i in range(3):
+            ex.bar(i)
+        ex.m.bar_day[3] += 14
+        ex.clear_gone(3)
+        self.assertEqual(b.qty[0, 0, 0], 10)  # zwei Wochen Pause sind noch kein Abschied
+        ex.m.bar_day[3] += 1
+        ex.clear_gone(3)
+        self.assertEqual((b.qty[0, 0, 0], ex.trades[-1][9]), (0, "gone"))
+        self.assertAlmostEqual(b.cash[0, 0], 800)
+
+
 class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -290,6 +323,20 @@ class LogoTest(unittest.TestCase):
             self.assertEqual(len(asked), 2)
 
 
+class MigrationTest(unittest.TestCase):
+    def test_old_daily_prices_are_loaded_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            a = Store(d + "/x.db")
+            a.q("DROP TABLE bars_d")
+            a.q("CREATE TABLE bars_d(sym TEXT, day INTEGER, h REAL, l REAL, c REAL, PRIMARY KEY(sym, day)) WITHOUT ROWID")
+            a.q("INSERT INTO bars_d VALUES('X',1,1,1,1)")
+            a.set("dailies", {"X": 5})
+            a.db.close()
+            b = Store(d + "/x.db")
+            self.assertEqual(b.q("SELECT * FROM bars_d"), [("X", 1, 1.0, 1.0, 1.0, 0, None)])
+            self.assertIsNone(b.get("dailies"))
+
+
 class FineTest(unittest.TestCase):
     def test_days_are_filled_up_and_split(self):
         day = day_of(NOW) - 90
@@ -368,6 +415,34 @@ class WidenTest(Base):
         s.cycle(self.now, True)
         self.assertTrue(s.detail("dual-252-1-21", 1000)["paused"])   # Live-Historie bleibt
         self.assertIn(self.small["off"][1], s.m.syms)
+
+    def test_removed_value_pays_its_last_price_not_the_entry(self):
+        s, m = self.s, self.s.m
+        b, held = 5, None
+        for i, v in enumerate(s.vs):
+            j = np.flatnonzero(s.book.qty[i, b] > 0)
+            if v.lev == 1 and len(j):
+                held = (v, i, int(j[0]))
+        v, i, j = held
+        sym, q, cash, trades = m.syms[j], s.book.qty[i, b, j], s.book.cash[i, b], []
+        blob = s.store.q("SELECT blob FROM state WHERE vid=?", (v.vid,))[0][0]
+        rest = {x: y for x, y in s.info().items() if x != sym}
+        out = s.revive(blob, Market.load(s.store, rest, self.now), v.vid, int(m.ts[-1]), trades)
+        self.assertAlmostEqual(out["cash"][b], cash + q * m.C[-1, j] - 1, places=6)
+        self.assertEqual({t[3] for t in trades}, {sym})
+        self.assertEqual(out["count"][b], unpack(blob)["count"][b] + 1)
+
+    def test_new_rules_start_over(self):
+        s = self.s
+        s.pause("dual-252-1-21", 2000, True)
+        s.store.set("rules", 1)
+        other = Service(s.home, self.y)
+        other.open_store()
+        other.warm(self.now)
+        self.assertIsNone(other.m)  # nichts mit alten Regeln weiterrechnen
+        other.cycle(self.now)
+        self.assertFalse(other.detail("dual-252-1-21", 2000)["paused"])
+        other.store.db.close()
 
     def test_number_bots_wait_for_the_reports(self):
         s = self.s
@@ -615,6 +690,30 @@ class ServiceTest(Base):
         for r in s.ranking(3000, metric="sweet", max_risk=5, beat=True):
             self.assertLessEqual(r["risk"], 5)
             self.assertGreater(r["ret"], ref["ret"])
+
+    def test_5c_ranking_shows_the_yardsticks(self):
+        s = self.s
+        for period in ("live", "all", "1m"):
+            for r in s.ranking(3000, period):
+                v = s.vs[s.index(r["vid"])]
+                self.assertIsNotNone(r["bench"])
+                self.assertEqual(r["luck"] is None, luck.choice(v) is None)
+                if r["luck"]:
+                    self.assertLessEqual(*r["luck"])
+        a, z = next(r for r in s.ranking(3000, "all") if r["vid"].startswith("zahlen"))["luck"]
+        self.assertLess(a, z)
+
+    def test_5c_own_values_count_from_the_day_they_were_added(self):
+        s, old = self.s, self.s.cfg
+        try:
+            s.configure({"extra": [{"sym": "ABC.DE", "kind": "stock"}]})
+            self.assertEqual(s.members()["ABC.DE"][0][0], day_of(self.now))
+            since = s.cfg["extra"]
+            self.assertFalse(s.configure({"extra": [{"sym": "ABC.DE", "kind": "stock"}]}))
+            self.assertEqual(s.cfg["extra"], since)
+        finally:
+            s.cfg = old
+            s.store.set("settings", old)
 
     def test_5d_articles_and_companies(self):
         s = self.s

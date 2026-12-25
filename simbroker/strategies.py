@@ -215,7 +215,7 @@ def dual(m, p):
     """Beste Aktien-ETFs, solange sie steigen und den Geldmarkt schlagen, sonst sicherer Hafen."""
     r = ret(m, "d", p["tage"])
     cash = r[:, m.col["XEON.DE"]][:, None] if "XEON.DE" in m.col else 0
-    ok = (m.kinds == "etf") & (r > np.maximum(np.nan_to_num(cash), 0))
+    ok = m.pool("etf") & (r > np.maximum(np.nan_to_num(cash), 0))
     W = top(r, ok, p["top"])
     rest = 1 - W.sum(1)
     safe = m.kinds == "safe"
@@ -229,32 +229,32 @@ def trend(m, p):
     f, s = sma(m, "d", p["kurz"]), sma(m, "d", p["lang"])
     gap = f / s - 1
     ok = m.pool(p["pool"])
-    W, dec = slots(ok & (gap > 0) & (m.dC > f), ~(gap > 0), gap / vol(m, "d", 63), p["top"])
-    return Signal(W, dec, np.where(ok, scale100(50 + gap[-1] * 500), 0),
+    W, dec = slots(ok & (gap > 0) & (m.dC > f), ~(ok & (gap > 0)), gap / vol(m, "d", 63), p["top"])
+    return Signal(W, dec, np.where(ok[-1], scale100(50 + gap[-1] * 500), 0),
                   notes("Schnitt {:+.1f} % über dem langen", gap[-1] * 100))
 
 
 def breakout(m, p):
     hi, lo = highest(m, "d", p["hoch"]), lowest(m, "d", p["tief"])
     c, ok = m.dC, m.pool(p["pool"])
-    W, dec = slots(ok & (c > hi), ~(c >= lo), ret(m, "d", 63) / vol(m, "d", 63), p["top"])
+    W, dec = slots(ok & (c > hi), ~(ok & (c >= lo)), ret(m, "d", 63) / vol(m, "d", 63), p["top"])
     dist = (c / hi - 1)[-1] * 100
-    return Signal(W, dec, np.where(ok, scale100(100 + dist * 5), 0), notes("{:+.1f} % zum Ausbruch", dist))
+    return Signal(W, dec, np.where(ok[-1], scale100(100 + dist * 5), 0), notes("{:+.1f} % zum Ausbruch", dist))
 
 
 def rsi_dip(m, p):
     r, c, ok = rsi(m, "d", p["rsi"]), m.dC, m.pool(p["pool"])
     up = c > sma(m, "d", p["filter"])
-    W, dec = slots(ok & up & (r < p["kauf"]), ~(r < p["verkauf"]), -r, p["top"])
-    pw = np.where(ok & up[-1], scale100(100 - (r[-1] - p["kauf"]) * 1.5), 0)
+    W, dec = slots(ok & up & (r < p["kauf"]), ~(ok & (r < p["verkauf"])), -r, p["top"])
+    pw = np.where((ok & up)[-1], scale100(100 - (r[-1] - p["kauf"]) * 1.5), 0)
     return Signal(W, dec, pw, notes("RSI {:.0f}", r[-1]))
 
 
 def bollinger(m, p):
     z = (m.dC - sma(m, "d", p["tage"])) / std(m, "d", p["tage"])
     ok, up = m.pool(p["pool"]), m.dC > sma(m, "d", 200)
-    W, dec = slots(ok & up & (z < -p["breite"]), ~(z < 0), -z, p["top"])
-    pw = np.where(ok & up[-1], scale100(100 - (z[-1] + p["breite"]) * 40), 0)
+    W, dec = slots(ok & up & (z < -p["breite"]), ~(ok & (z < 0)), -z, p["top"])
+    pw = np.where((ok & up)[-1], scale100(100 - (z[-1] + p["breite"]) * 40), 0)
     return Signal(W, dec, pw, notes("{:+.1f} Standardabw.", z[-1]))
 
 
@@ -262,8 +262,8 @@ def macd(m, p):
     h = macd_hist(m, "d", p["kurz"], p["lang"], p["signal"])
     ok, up = m.pool(p["pool"]), m.dC > sma(m, "d", 100)
     prev = np.vstack([np.full((1, h.shape[1]), np.nan), h[:-1]])
-    W, dec = slots(ok & up & (h > 0) & (prev <= 0), ~(h > 0), ret(m, "d", 63), p["top"])
-    return Signal(W, dec, np.where(ok & up[-1], scale100(50 + h[-1] * 5000), 0), notes("MACD {:+.2f} %", h[-1] * 100))
+    W, dec = slots(ok & up & (h > 0) & (prev <= 0), ~(ok & (h > 0)), ret(m, "d", 63), p["top"])
+    return Signal(W, dec, np.where((ok & up)[-1], scale100(50 + h[-1] * 5000), 0), notes("MACD {:+.2f} %", h[-1] * 100))
 
 
 def high52(m, p):
@@ -271,7 +271,7 @@ def high52(m, p):
     ok = m.pool(p["pool"]) & (x > 1 - p["abstand"] / 100)
     dec = every(m, p["takt"])
     return Signal(fill(top(x + ret(m, "d", 126) / 100, ok, p["top"]), dec), dec,
-                  np.where(m.pool(p["pool"]), scale100(100 + (x[-1] - 1) * 400), 0),
+                  np.where(m.pool(p["pool"])[-1], scale100(100 + (x[-1] - 1) * 400), 0),
                   notes("{:.1f} % vom Jahreshoch", (x[-1] - 1) * 100))
 
 
@@ -350,11 +350,11 @@ def _lagged(m, long, skip):
 
 @memo
 def _daily(m, tf):
-    """Tagesrenditen der Werte und als Markt der Durchschnitt aller Aktien."""
+    """Tagesrenditen der Werte und als Markt der Durchschnitt aller Aktien, die ein Bot damals kaufen durfte."""
     r = np.full(m.dC.shape, np.nan)
     r[1:] = np.log(m.dC[1:] / m.dC[:-1])
     r = np.where(np.isfinite(r), r, np.nan)
-    s = r[:, m.kinds == "stock"]
+    s = np.where(m.pool("aktien"), r, np.nan)
     return r, np.nansum(s, 1) / np.maximum(np.isfinite(s).sum(1), 1)
 
 
@@ -424,7 +424,7 @@ def calm_max(m, p):
     x = _window(r, 21, np.max)
     ok = m.pool("aktien")
     dec = every(m, 21)
-    return Signal(fill(top(-x, ok, p["top"]), dec), dec, rank100(-x[-1], ok), notes("größter Sprung {:+.1f} %", x[-1] * 100))
+    return Signal(fill(top(-x, ok, p["top"]), dec), dec, rank100(-x[-1], ok[-1]), notes("größter Sprung {:+.1f} %", x[-1] * 100))
 
 
 def low_beta(m, p):
@@ -432,14 +432,14 @@ def low_beta(m, p):
     b = beta(m, "d", p["tage"])[0]
     ok = m.pool("aktien")
     dec = every(m, 21)
-    return Signal(fill(top(-b, ok, p["top"]), dec), dec, rank100(-b[-1], ok), notes("Beta {:.2f}", b[-1]))
+    return Signal(fill(top(-b, ok, p["top"]), dec), dec, rank100(-b[-1], ok[-1]), notes("Beta {:.2f}", b[-1]))
 
 
 def reversal(m, p):
     """Jegadeesh: die Verlierer des letzten Monats."""
     r, ok = ret(m, "d", 21), m.pool("aktien")
     dec = every(m, 21)
-    return Signal(fill(top(-r, ok, p["top"]), dec), dec, rank100(-r[-1], ok), notes("{:+.0f} % im Monat", r[-1] * 100))
+    return Signal(fill(top(-r, ok, p["top"]), dec), dec, rank100(-r[-1], ok[-1]), notes("{:+.0f} % im Monat", r[-1] * 100))
 
 
 def own_trend(m, p):
@@ -486,7 +486,7 @@ def figures(m, tf):
     out = {k: np.full(m.dC.shape, np.nan) for k in ("buch", "gewinn", "roe", "gpa", "schulden")}
     num = lambda x: np.nan if x is None else x
     for j, rows in m.reports.items():
-        c = m.dC[:, j]
+        c = m.dU[:, j]  # der Kurs von damals, nicht um spätere Dividenden gekürzt
         for day, pb, bps, roe, gpa, debt in rows:
             a = np.searchsorted(m.days, day + REPORT_LAG)
             k = np.searchsorted(m.days, day, "right") - 1
@@ -540,26 +540,26 @@ def numbers(m, p):
 
 def h_ema(m, p):
     f, s = ema(m, "h", p["kurz"]), ema(m, "h", p["lang"])
-    gap, ok = f / s - 1, m.pool(p["pool"])
+    gap, ok = f / s - 1, m.pool(p["pool"], "h")
     band = p["puffer"] / 1000
-    W, dec = slots(ok & (gap > band), ~(gap > -band), gap / vol(m, "h", 90), p["top"])
-    return Signal(W, dec, np.where(ok, scale100(50 + (gap[-1] - band) * 1500), 0),
+    W, dec = slots(ok & (gap > band), ~(ok & (gap > -band)), gap / vol(m, "h", 90), p["top"])
+    return Signal(W, dec, np.where(ok[-1], scale100(50 + (gap[-1] - band) * 1500), 0),
                   notes("Stundentrend {:+.1f} %", gap[-1] * 100))
 
 
 def h_breakout(m, p):
     hi, lo = highest(m, "h", p["hoch"]), lowest(m, "h", p["tief"])
-    c, ok = m.C, m.pool(p["pool"])
-    W, dec = slots(ok & (c > hi), ~(c >= lo), ret(m, "h", 90) / vol(m, "h", 90), p["top"])
+    c, ok = m.C, m.pool(p["pool"], "h")
+    W, dec = slots(ok & (c > hi), ~(ok & (c >= lo)), ret(m, "h", 90) / vol(m, "h", 90), p["top"])
     dist = (c / hi - 1)[-1] * 100
-    return Signal(W, dec, np.where(ok, scale100(100 + dist * 8), 0), notes("{:+.1f} % zum Ausbruch", dist))
+    return Signal(W, dec, np.where(ok[-1], scale100(100 + dist * 8), 0), notes("{:+.1f} % zum Ausbruch", dist))
 
 
 def h_dip(m, p):
-    r, c, ok = rsi(m, "h", p["rsi"]), m.C, m.pool(p["pool"])
+    r, c, ok = rsi(m, "h", p["rsi"]), m.C, m.pool(p["pool"], "h")
     up = c > sma(m, "h", 450)
-    W, dec = slots(ok & up & (r < p["kauf"]), ~(r < p["verkauf"]), -r, p["top"])
-    return Signal(W, dec, np.where(ok & up[-1], scale100(100 - (r[-1] - p["kauf"]) * 2), 0),
+    W, dec = slots(ok & up & (r < p["kauf"]), ~(ok & (r < p["verkauf"])), -r, p["top"])
+    return Signal(W, dec, np.where((ok & up)[-1], scale100(100 - (r[-1] - p["kauf"]) * 2), 0),
                   notes("Stunden-RSI {:.0f}", r[-1]))
 
 
@@ -835,6 +835,7 @@ def follow(m, p, base, by_setback=False):
     D = np.arange(B.shape[1])
     good = np.take_along_axis(trail, order, 0) > 0
     W = sum(B[order[i], D] * good[i][:, None] for i in range(len(order))) / k
+    W = np.where(m.usable, W, 0)  # Was das Vorbild noch hält, darf man vielleicht nicht mehr kaufen
     return Signal(fill(W, dec), dec, scale100(W[-1] * 100 * 2), notes("{:.0f} % Gewicht bei den Besten", W[-1] * 100))
 
 

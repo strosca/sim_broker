@@ -43,7 +43,7 @@ class FakeYahoo:
             f = 1 / ratio + 0 * f
             splits = [(day, ratio)]
         if interval == "1h":
-            bars = [(ts[i], o[i] * f[i], h[i] * f[i], l[i] * f[i], c[i] * f[i], 1.0) for i in range(len(ts)) if now - days * 86400 <= ts[i] <= now]
+            bars = [(ts[i], o[i] * f[i], h[i] * f[i], l[i] * f[i], c[i] * f[i], 1e6) for i in range(len(ts)) if now - days * 86400 <= ts[i] <= now]
         elif interval == "5m":  # gerade Linie durch jede Stunde
             bars = []
             for i in range(np.searchsorted(ts, now - days * 86400), len(ts)):
@@ -51,11 +51,11 @@ class FakeYahoo:
                 for k in range(parts):
                     if ts[i] + 300 * k <= now:
                         p = (o[i] + (c[i] - o[i]) * (k + 1) / parts) * f[i]
-                        bars.append((ts[i] + 300 * k, p, p, p, p, 1.0))
+                        bars.append((ts[i] + 300 * k, p, p, p, p, 1e6))
         else:
             k = lambda a: a.reshape(-1, 9)
             O, H, L, C = k(o * f)[:, 0], k(h * f).max(1), k(l * f).min(1), k(c * f)[:, -1]
-            bars = [(at(d, 9), O[i], H[i], L[i], C[i], 1.0) for i, d in enumerate(dd)]
+            bars = [(at(d, 9), O[i], H[i], L[i], C[i], 1e6) for i, d in enumerate(dd)]
         return bars, [], splits, (bars[-1][4], int(now)), "EUR", sym
 
     def reports(self, sym):
