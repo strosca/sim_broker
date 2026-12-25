@@ -3,9 +3,16 @@
 Ein Signal entsteht zum Schluss einer Kerze und wird erst zur Eröffnung der nächsten
 gehandelt. Jeder Bot (Variante x Startbudget) hat eigenes Geld und eigene Positionen.
 """
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import numpy as np
 
+from .market import GONE, day_of
+
 MIN_ORDER = 25.0  # Euro; kleinere Aufträge frisst die Gebühr
+EARLY = 3.0       # Schätzung: So viel weiter ist die Spanne bei US-Aktien, solange in New York nicht gehandelt wird
+NY = ZoneInfo("America/New_York")
 BAND = 0.2        # Umschichten erst ab 20 % Abweichung vom Ziel
 
 
@@ -45,10 +52,17 @@ def plan(target, qty, px, eq, lev):
     return d, act & (out | (d < -band)), act & (target > 0) & (d > band)
 
 
+def us_closed(ts):
+    d = datetime.fromtimestamp(ts, NY)
+    return (d.hour, d.minute) < (9, 30)
+
+
 class Exchange:
-    def __init__(self, m, variants, signals, book, spread, fee=1.0, rate=0.06):
+    def __init__(self, m, variants, signals, book, spread, fee=1.0, rate=0.06, us=None):
+        """us: je Wert, ob er eine US-Aktie ist."""
         self.m, self.vs, self.b = m, variants, book
         self.sp, self.fee, self.rate = np.asarray(spread) / 1e4, fee, rate
+        self.wide = np.where(us, EARLY, 1.0) if us is not None else None
         self.lev = np.array([v.lev for v in variants], float)[:, None]
         self.hourly = np.array([v.tf == "h" for v in variants])
         self.sig = [signals[v.vid] for v in variants]
@@ -59,6 +73,10 @@ class Exchange:
         for v, b, n in zip(*(x.tolist() for x in np.nonzero(mask))):
             self.trades.append((self.vs[v].vid, b, ts, self.m.syms[n], side, float(q[v, b, n]), float(px[n]), self.fee,
                                 None if pnl is None else float(pnl[v, b, n]), reason))
+
+    def half(self, ts):
+        """Halbe Spanne je Wert zu dieser Uhrzeit."""
+        return self.sp * self.wide if self.wide is not None and us_closed(ts) else self.sp
 
     def _sell(self, mask, q, fill, ts, reason):
         b = self.b
@@ -81,20 +99,21 @@ class Exchange:
         if not want.any():
             return
         px, ts = m.O[i], int(m.ts[i])
+        half = self.half(ts)
         eq = np.maximum(b.cash + np.nansum(b.qty * px, -1), 0)
         d, sell, buy = plan(np.where(want, b.pend, np.nan), b.qty, px, eq, self.lev[..., None])
         if sell.any():
             q = np.where(b.pend == 0, b.qty, -d / px)
-            self._sell(sell, np.nan_to_num(q), px * (1 - self.sp), ts, "signal")
+            self._sell(sell, np.nan_to_num(q), px * (1 - half), ts, "signal")
         waiting = (np.isfinite(b.pend) & ~want & (b.qty > 0)).any(-1)
         if buy.any():
-            cost = np.where(buy, d, 0)
+            cost = np.where(buy, np.minimum(d, m.cap(day_of(ts))), 0)
             free = b.cash + (self.lev - 1) * eq - self.fee * buy.sum(-1)
             total = cost.sum(-1)
             scale = np.clip(np.divide(free, total, out=np.zeros_like(free), where=total > 0), 0, 1)
             cost = cost * scale[..., None]
             ok = buy & (cost >= MIN_ORDER)
-            fill = px * (1 + self.sp)
+            fill = px * (1 + half)
             q = np.where(ok, cost / fill, 0)
             q = np.nan_to_num(q)
             new = b.qty + q
@@ -116,6 +135,15 @@ class Exchange:
         if self.levered:
             self.b.cash -= np.maximum(-self.b.cash, 0) * self.rate * gap / 365
 
+    def clear_gone(self, i):
+        """Von der Börse verschwundene Werte zum letzten Kurs ausbuchen, statt sie für immer mitzuschleppen."""
+        b, m = self.b, self.m
+        gone = m.bar_day[i] - m.seen[i - 1] > GONE
+        held = gone & (b.qty > 0)
+        if held.any():
+            self._sell(held, b.qty, m.C[i - 1] * (1 - self.sp), int(m.ts[i]), "gone")
+        b.pend[..., gone] = np.nan
+
     def bar(self, i):
         b, m = self.b, self.m
         self._fill(i)
@@ -124,7 +152,7 @@ class Exchange:
         if self.levered:
             dead = (self.lev > 1) & (val > 0) & (eq < 0.1 * val)
             if dead.any():  # Knock-out
-                self._sell(dead[..., None] & (b.qty > 0), b.qty, m.C[i] * (1 - self.sp), int(m.ts[i]), "knockout")
+                self._sell(dead[..., None] & (b.qty > 0), b.qty, m.C[i] * (1 - self.half(int(m.ts[i]))), int(m.ts[i]), "knockout")
                 b.cash = np.where(dead, np.maximum(b.cash, 0), b.cash)
                 b.pend[dead] = np.nan
                 eq = b.cash + np.nansum(b.qty * m.C[i], -1)
@@ -171,6 +199,7 @@ def replay(m, ex, first, last_day, progress=lambda i, n: None):
         if i and int(m.bar_day[i - 1]) != d:
             close_until(i - 1, d - 1)
             ex.new_day(d, d - int(m.bar_day[i - 1]))
+            ex.clear_gone(i)
         ts.append(int(m.ts[i]))
         eqs.append(ex.bar(i))
         k = int(np.searchsorted(m.days, d)) - 1

@@ -10,7 +10,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS bars_h(sym TEXT, ts INTEGER, o REAL, h REAL, l REAL, c REAL,
   PRIMARY KEY(sym, ts)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS bars_d(sym TEXT, day INTEGER, h REAL, l REAL, c REAL,
+CREATE TABLE IF NOT EXISTS bars_d(sym TEXT, day INTEGER, h REAL, l REAL, c REAL, raw INTEGER DEFAULT 0, vol REAL,
   PRIMARY KEY(sym, day)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bars_m(sym TEXT, day INTEGER, blob BLOB, PRIMARY KEY(sym, day)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS divs(sym TEXT, day INTEGER, amt REAL, PRIMARY KEY(sym, day)) WITHOUT ROWID;
@@ -36,6 +36,10 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+        if "raw" not in {r[1] for r in self.q("PRAGMA table_info(bars_d)")}:  # bis 12/2026 standen hier um Dividenden bereinigte Kurse
+            self.q("ALTER TABLE bars_d ADD COLUMN raw INTEGER DEFAULT 0")
+            self.q("ALTER TABLE bars_d ADD COLUMN vol REAL")
+            self.q("DELETE FROM meta WHERE k='dailies'")  # Tageshistorie neu holen
 
     def q(self, sql, args=()):
         with self.lock:

@@ -18,11 +18,14 @@ Auf dem iPhone die Adresse in Safari öffnen und über Teilen zum Home-Bildschir
 
 ## So wird gerechnet
 
-- **Kurse:** Yahoo Finance, 279 Aktien, ETFs und Rohstoffe in Euro (Xetra und Heimatbörsen im Euroraum), stündlich, rund 15 Minuten verzögert.
+- **Kurse:** Yahoo Finance, 298 Aktien, ETFs und Rohstoffe in Euro (Xetra und Heimatbörsen im Euroraum), stündlich, rund 15 Minuten verzögert.
 - **Graphen:** Zeiträume bis rund einen Monat zeigen 5-Minuten-Kurse, längere Stundenkurse. Yahoo liefert 5-Minuten-Kurse nur für 60 Tage, der Server hebt sie danach dauerhaft auf. Gehandelt wird damit nicht (`simbroker/fine.py`).
 - **Auswahl:** Die bisherigen ETF-Bots wählen aus 28 großen Aktien-ETFs. Länder-, Branchen- und Themen-ETFs, Anleihen und Rohstoffe kaufen nur Bots mit der Auswahl „ETFs und Rohstoffe“ oder „Rohstoffe“ (`simbroker/universe.py`).
+- **Aktien von damals:** Rückwirkend darf ein Bot eine Aktie nur kaufen, solange sie im Euro Stoxx 50, im DAX oder im S&P 100 stand. Seit dem 23.12.2026, als die Werteliste feststand, darf er alle Aktien der Liste kaufen, eigene Werte ab dem Tag, an dem du sie hinzufügst. Für ETFs gibt es keine solchen Daten, ihre Auswahl stammt von 2026 (`simbroker/members.py`).
+- **Seltene und verschwundene Werte:** Bots kaufen nur, was in den letzten 30 Tagen mindestens 60 Stundenkerzen hatte. Kommt 14 Tage lang kein Kurs, bucht der Server die Position zum letzten Kurs aus.
+- **Datenprüfung:** Tageskurse werden gegen die Stundenkurse geprüft und falsche ersetzt. Um Dividenden bereinigt der Server selbst, weil Yahoos Bereinigung bei einzelnen Werten falsch ist. Abspaltungen, die Yahoo nur im Tageskurs herausrechnet, bekommt der Halter gutgeschrieben.
 - **Handel:** Ein Signal zum Schluss einer Kerze wird zur Eröffnung der nächsten ausgeführt. Rückrechnung und Live-Betrieb nutzen denselben Code.
-- **Kosten:** 1 Euro je Trade wie bei Trade Republic, dazu je nach Wert 0,01 bis 0,10 % Abstand zwischen Mittelkurs und Ausführungskurs. Steuern sind nicht enthalten.
+- **Kosten:** 1 Euro je Trade wie bei Trade Republic, dazu je nach Wert 0,01 bis 0,10 % Abstand zwischen Mittelkurs und Ausführungskurs. Bei US-Aktien ist es das Dreifache, solange die Börse in New York geschlossen ist. Ein Kauf ist auf 5 % des üblichen Tagesumsatzes der Aktie begrenzt. Beide Werte sind Schätzungen (`simbroker/engine.py`, `simbroker/market.py`). Steuern sind nicht enthalten.
 - **Hebel:** 2× und 3× auf Kredit mit 6 % Zins im Jahr. Fällt das Eigenkapital unter 10 % der Position, wird alles verkauft.
 - **Speicher:** Alle Kurse bleiben in der Datenbank. Nach einem Update oder Neustart laufen die Bots sofort damit weiter, geladen wird nur, was seit dem letzten Abruf fehlt.
 - **Risiko:** Klasse 1 bis 7 nach der Rechenweise der EU-Basisinformationsblätter, 1 bis 5 Sterne nach dem Prinzip von Morningstar, dazu die einzelnen Kennzahlen auf der Seite jedes Bots (`simbroker/risk.py`).
@@ -31,8 +34,9 @@ Auf dem iPhone die Adresse in Safari öffnen und über Teilen zum Home-Bildschir
 - **Ideen:** Die Übersicht zeigt, worauf die Top 10 setzen, mit Gründen, Verkaufsregeln und einer Rückschau über alle Wochen, jeweils nur mit dem Wissen von damals. Der Stop nach Schwankung ist die einzige Angabe, die keine Regel der Bots ist (`simbroker/ideas.py`).
 - **Erklärungen:** Jeder Bot hat einen Artikel mit seinen Regeln und zwei Beispielen aus seinen eigenen Trades (`simbroker/explain.py`).
 - **Labs:** Ordnet jeder Methode die Forschung dazu zu, mit Link und dem Ergebnis der Bots hier (`simbroker/labs.py`). Die Einstellungen der Labs-Bots stammen aus den Studien und wurden nicht nach dem besten Ergebnis ausgesucht.
-- **Firmenzahlen:** Jahresabschlüsse von Yahoo, einmal je Woche nachgesehen. Ein Bot darf sie erst 120 Tage nach dem Stichtag kennen, auch rückwirkend. Yahoo nennt den heutigen Stand der Abschlüsse, spätere Korrekturen stecken also darin.
+- **Firmenzahlen:** Jahresabschlüsse von Yahoo, einmal je Woche nachgesehen. Ein Bot darf sie erst 120 Tage nach dem Stichtag kennen, auch rückwirkend. Der Buchwert wird mit dem Kurs verglichen, wie er damals an der Börse stand. Yahoo nennt den heutigen Stand der Abschlüsse, spätere Korrekturen stecken also darin.
 - **Logos und Nachrichten:** Der Server holt Logos beim Icon-Dienst von Google und speichert sie. Nachrichten kommen über Yahoo, nur von Redaktionen wie dpa-AFX, Reuters und Handelsblatt (`simbroker/about.py`).
+- **Rangliste:** Sie zeigt zuerst nur die Zeit seit Live-Beginn. Neben jeder Rendite stehen der MSCI World und die Spanne, in der 90 von 100 Zufallsdepots aus denselben Werten liegen (`simbroker/luck.py`).
 - **Live:** Die gestrichelte Linie im Verlauf trennt Rückrechnung und Live-Betrieb.
 
 ## Betrieb

@@ -34,7 +34,7 @@ const when = (t, long) => new Date(t * 1000).toLocaleString("de-DE", long ? { ti
 const BUDGETS = [1000, 2000, 3000, 5000, 7500, 10000, 15000, 20000, 30000, 50000];
 const state = {
   budget: BUDGETS.includes(+localStorage.budget) ? +localStorage.budget : 10000,
-  lev: localStorage.hebel === "1", home: localStorage.home, period: "all", metric: "ret", cat: "", cmp: "1", find: "", win: null, busy: false,
+  lev: localStorage.hebel === "1", home: localStorage.home, period: "live", metric: "ret", cat: "", cmp: "1", find: "", win: null, busy: false,
 };
 /** Das ruhige Handy-Design: nur auf schmalen Bildschirmen und in den Einstellungen abschaltbar */
 const narrow = matchMedia("(max-width:820px)");
@@ -101,16 +101,19 @@ const botLink = (vid) => "#/bot/" + encodeURIComponent(vid);
 const CLASS = ["", "sehr niedrig", "niedrig", "eher niedrig", "mittel", "erhöht", "hoch", "sehr hoch"];
 const riskText = (x) => x.risk > 0 && `Risiko ${x.risk}/7`;
 const starText = (x) => x.stars > 0 && "★".repeat(x.stars);
+/** Maßstab neben der Rendite: der MSCI World und was 90 von 100 Zufallsdepots aus denselben Werten gebracht hätten */
+const chance = (x) => x.luck && `Zufall ${pct(x.luck[0])} bis ${pct(x.luck[1])}`;
+const yardstick = (x) => [x.bench != null && `MSCI World ${pct(x.bench)}`, chance(x)].filter(Boolean).join(" · ");
 function rankRow(x) {
   if (calm()) return h("a.rank", { href: botLink(x.vid) }, h("span.pos", null, String(x.rank), move(x)),
     h("span", { style: "min-width:0" }, h("span.name-row", null, h("span.name.cut", null, x.name), tag(x), x.paused && h("span.tag", null, "Pause")),
-      h("span.small.dim.cut", { style: "display:block" }, [x.cat, riskText(x)].filter(Boolean).join(" · "))),
+      h("span.small.dim.cut", { style: "display:block" }, [x.cat, riskText(x)].filter(Boolean).join(" · ")), yardstick(x).split(" · ").map((t) => h("span.small.dim", { style: "display:block" }, t))),
     h("span.num.ret." + tone(x.ret), null, x.byRisk ? N2.format(x.score) : pct(x.ret)));
   const best = x.best === 1 ? "war schon Platz 1" : "Bestplatz " + x.best;
   return h("a.rank", { href: botLink(x.vid) },
     h("span.pos", null, String(x.rank)), move(x),
     h("span", { style: "min-width:0" }, h("span.name-row", null, h("span.name", null, x.name), tag(x), x.paused && h("span.tag", null, "Pause")),
-      h("span.small.dim.cut", { style: "display:block" }, [x.cat, riskText(x), starText(x), !x.part && best, !x.part && x.days10 > 0 && `${x.days10} Tage in den Top 10`].filter(Boolean).join(" · "))),
+      h("span.small.dim.cut", { style: "display:block" }, [x.cat, riskText(x), starText(x), !x.part && best, !x.part && x.days10 > 0 && `${x.days10} Tage in den Top 10`].filter(Boolean).join(" · ")), h("span.small.dim.cut", { style: "display:block" }, yardstick(x))),
     spark(x.spark),
     h("span.num.ret." + tone(x.ret), null, state.metric === "sharpe" && x.byRisk ? h("span", null, N2.format(x.score), h("span.small.dim", { style: "display:block;font-weight:500" }, pct(x.ret))) : pct(x.ret)),
     h("span.num.eq", null, eur(x.equity, 0)));
@@ -406,7 +409,7 @@ function recordCard(d) {
     h("p.dim.small", null, `Durchschnitt ${d.ahead} Handelstage nach der Idee, aus ${r.weeks} Wochen und ${r.n} Fällen${d.record.broad ? " mit breitem Rückhalt" : ""}`),
     row(d.record.broad ? "Werte mit breitem Rückhalt" : "Werte von mindestens 3 der Top 10", r.mean, true), row("Alle Aktien der Liste", r.all), row("MSCI World", r.bench),
     h("p", { style: "margin-top:8px" }, `${N0.format(r.beat * 100)} von 100 liefen besser als der MSCI World. `, r.mean > r.bench && r.beat < 0.55 ? "Der Vorsprung kommt also von wenigen großen Gewinnern, nicht von einer hohen Trefferquote. " : "", `Das schwächste Zehntel lag bei ${pct(r.low)} oder darunter, das stärkste bei ${pct(r.high)} oder darüber.`),
-    fold("So ist das gerechnet", [h("p.dim", null, "Für jede Woche des letzten Jahres habe ich die damalige Top 10 bestimmt, nur mit dem Wissen von damals. Gekauft wird gedanklich am Tag danach, ohne Gebühren. Die Zeiträume überlappen sich, und ein einziges Jahr sagt wenig über andere Marktphasen. Die Aktienliste ist die von heute. Firmen, die bis heute groß geworden sind, sind darin überzählig, deshalb zählt vor allem der Abstand zur Zeile „Alle Aktien der Liste“.")], false, "record"));
+    fold("So ist das gerechnet", [h("p.dim", null, "Für jede Woche des letzten Jahres habe ich die damalige Top 10 bestimmt, nur mit dem Wissen von damals. Gekauft wird gedanklich am Tag danach, ohne Gebühren. Die Zeiträume überlappen sich, und ein einziges Jahr sagt wenig über andere Marktphasen. Die Bots durften rückwirkend nur Aktien kaufen, die damals im Euro Stoxx 50, im DAX oder im S&P 100 standen. Die Zeile „Alle Aktien der Liste“ misst dieselbe Auswahl.")], false, "record"));
 }
 async function pageIdeas() {
   const d = await load(`ideas?budget=${state.budget}&lev=${+state.lev}`), main = d.ideas.filter((x) => x.back !== "schmal"), rest = d.ideas.filter((x) => x.back === "schmal");
@@ -455,7 +458,7 @@ async function pageLabs() {
       h("p", { style: "margin-top:8px" }, `Die Prozente zeigen, was die Bots hier seit ${when(d.start)} daraus gemacht haben. Der MSCI World kam in der Zeit auf `, h("b." + tone(d.bench), null, pct(d.bench)), "."),
       fold("So liest du das", [h("p.dim", null, "Studien messen über Jahrzehnte, hier läuft erst rund ein Jahr. Ein gut belegtes Verfahren kann darin hinten liegen und eine Chartregel vorn."),
         h("p.dim", { style: "margin-top:6px" }, "Eine Auswertung vieler solcher Methoden fand außerdem: Nach der Veröffentlichung fiel ihr Ertrag um 58 %. ", paperLinks([d.decay])),
-        h("p.dim", { style: "margin-top:6px" }, "Die meisten Studien kaufen Gewinner und wetten zugleich gegen Verlierer. Die Bots hier kaufen nur. Außerdem enthält die Aktienliste die großen Firmen von heute, das schönt alle Aktien-Bots.")], false, "labs-howto")),
+        h("p.dim", { style: "margin-top:6px" }, "Die meisten Studien kaufen Gewinner und wetten zugleich gegen Verlierer. Die Bots hier kaufen nur. Rückwirkend dürfen sie nur Aktien kaufen, die damals im Euro Stoxx 50, im DAX oder im S&P 100 standen.")], false, "labs-howto")),
     h("section.card", null, h("h2", null, "Bewertung nach Firmenzahlen"),
       d.firms.length ? [h("p", null, `Von ${d.rated} Aktien haben diese gerade die meisten Punkte für günstig, profitabel und stabil. 100 ist das Höchste.`), h("div", { style: "margin-top:6px" }, d.firms.map(firmLine))] : h("p.dim", null, wait),
       fold("So bewertet man eine Firma", h("div.idea", null,
@@ -467,7 +470,7 @@ async function pageLabs() {
     group("Gut belegt", by("ja")), group("Umstritten", by("offen")), group("Ohne Beleg oder eigene Idee", by("nein", "eigen")))];
 }
 
-const PERIODS = [["all", "Gesamt"], ["live", "Live"], ["1d", "1T"], ["1w", "1W"], ["1m", "1M"], ["3m", "3M"], ["6m", "6M"]];
+const PERIODS = [["live", "Live"], ["all", "Gesamt"], ["1d", "1T"], ["1w", "1W"], ["1m", "1M"], ["3m", "3M"], ["6m", "6M"]];
 const pick = (label, items, key) => h("select", { "aria-label": label, onchange: (e) => { state[key] = e.target.value; draw(); } }, items.map(([v, t]) => h("option", { value: v, selected: state[key] === v }, t)));
 const metricPick = () => pick("Wertung", [["ret", "Nach Rendite"], ["sharpe", "Nach Rendite je Risiko"], ["adjusted", "Nach Sternen"]], "metric");
 /** Punktwolke: links wenig Rückschlag, oben viel Gewinn */
@@ -528,10 +531,13 @@ async function pageCharts(sub) {
     list.replaceChildren(...(hit.length ? hit.map(rankRow) : [h("div.empty", null, "Kein Bot passt zu dieser Suche.")]));
   };
   fill();
+  const from = rows.length ? Math.min(...rows.map((x) => x.since)) : null, basis = h("p.small.dim", { style: "margin:0 0 10px" }, from && `Live seit ${when(from)}. `,
+    state.period === "live" ? "Hier zählt nur, was die Bots seitdem gemacht haben. Alles davor ist Rückrechnung und steht unter „Gesamt“." : state.period === "all" ? "„Gesamt“ besteht fast ganz aus Rückrechnung. Unter vielen Bots liegt dort immer einer durch Glück vorn." : "Zeiträume, die weiter zurückreichen, sind Rückrechnung.",
+    " „Zufall“ ist die Spanne, in der 90 von 100 zufällig gemischten Depots aus denselben Werten landen.");
   const selects = [pick("Kategorie", [["", "Alle Kategorien"], ...cats.map((c) => [c, c])], "cat"), pick("Bewegung gegenüber", [["1", "Zum Vortag"], ["5", "Zur Vorwoche"]], "cmp"),
       h("input", { type: "search", placeholder: "Suchen", "aria-label": "Bots durchsuchen", value: state.find, oninput: (e) => { state.find = e.target.value; fill(); } })];
-  if (calm()) return [...head, h("div.stack", null, h("section.card.tools", null, budgetPick(), chips(PERIODS, state.period, (v) => { state.period = v; draw(); }, true), fold("Suchen und filtern", h("div.bar-row", null, metricPick(), selects), false, "filter")), list)];
-  return [...head, h("div.bar-row", { style: "margin-bottom:12px" }, budgetChips()), filters(selects), list];
+  if (calm()) return [...head, h("div.stack", null, h("section.card.tools", null, budgetPick(), chips(PERIODS, state.period, (v) => { state.period = v; draw(); }, true), fold("Suchen und filtern", h("div.bar-row", null, metricPick(), selects), false, "filter")), basis, list)];
+  return [...head, h("div.bar-row", { style: "margin-bottom:12px" }, budgetChips()), filters(selects), basis, list];
 }
 
 const YEAR = ["1y", "1J", 365];
@@ -789,7 +795,7 @@ async function pageBot(vid, v) {
   const stat = (k, v, c) => h("div", null, h("dt", null, k), h("dd", { class: c || "" }, v));
   const maxB = Math.max(...d.budgets.map((b) => Math.abs(b.ret)), 1e-9), neg = d.budgets.some((b) => b.ret < 0), pos = d.budgets.some((b) => b.ret > 0), zero = neg && pos ? 50 : neg ? 100 : 0, span = neg && pos ? 50 : 100;
   const rows = h("tbody"), more = h("button.btn", { type: "button", style: "margin-top:14px" }, "Weitere laden");
-  const addTrades = (list) => rows.append(...list.map((x) => h("tr", null, h("td.trade", null, h("b." + (x.side === "B" ? "up" : "down"), null, x.side === "B" ? "Kauf " : x.reason === "knockout" ? "Knock-out " : "Verkauf "), valName(x), x.live && h("span.tag", { style: "margin-left:7px" }, "Live"), h("div.small.dim", null, when(x.ts, true))),
+  const addTrades = (list) => rows.append(...list.map((x) => h("tr", null, h("td.trade", null, h("b." + (x.side === "B" ? "up" : "down"), null, x.side === "B" ? "Kauf " : x.reason === "knockout" ? "Knock-out " : x.reason === "gone" ? "Ausgebucht " : "Verkauf "), valName(x), x.live && h("span.tag", { style: "margin-left:7px" }, "Live"), h("div.small.dim", null, when(x.ts, true))),
     h("td.num.desk", null, QTY.format(x.qty)), h("td.num.desk", null, eur(x.px)), h("td.num", null, eur(x.qty * x.px)), h("td.num." + tone(x.pnl), null, x.pnl == null ? "" : sgn(x.pnl)))));
   // Die Historie folgt dem Zeitraum im Graphen
   const caption = h("p.small.dim", { style: "margin:-8px 0 8px" }), table = h("div.scroll", null, h("table", null, h("thead", null, h("tr", null, h("th", null, "Trade"), ["Stück", "Kurs"].map((x) => h("th.num.desk", null, x)), ["Betrag", "Gewinn"].map((x) => h("th.num", null, x)))), rows));
@@ -829,7 +835,7 @@ async function pageBot(vid, v) {
               h("tr", null, h("td.dim", null, d.cash < 0 ? "Kredit für den Hebel" : "Bargeld"), h("td.desk"), h("td.desk"), h("td.num", null, eur(d.cash)), h("td"))))) : h("div.empty", null, `Gerade keine Position. ${eur(d.cash)} liegen bereit.`)),
     trades: h("section.block", { style: "margin-top:34px" }, h("h2", null, "Trading-Historie"), caption, table, more),
     watch: (d.orders.length > 0 || d.watch.length > 0) && h("section.card.panel", null, h("h2", null, "Im Blick"), insight(d)),
-    stats: h("section.card", null, h("h2", null, "Kennzahlen"), h("dl.stats", null, stat("Rendite gesamt", pct(st.ret), tone(st.ret)), stat("Seit Live-Start", pct(st.live), tone(st.live)), stat("Größter Rückgang", pct(st.drawdown)), stat("Rendite je Risiko", st.sharpe == null ? "–" : N2.format(st.sharpe)),
+    stats: h("section.card", null, h("h2", null, "Kennzahlen"), h("dl.stats", null, stat("Rendite gesamt", pct(st.ret), tone(st.ret)), d.rank.luck && stat("Zufall im selben Zeitraum", `${pct(d.rank.luck[0])} bis ${pct(d.rank.luck[1])}`), stat("Seit Live-Start", pct(st.live), tone(st.live)), stat("Größter Rückgang", pct(st.drawdown)), stat("Rendite je Risiko", st.sharpe == null ? "–" : N2.format(st.sharpe)),
           stat("Trefferquote", st.win == null ? "–" : N0.format(st.win * 100) + " %"), stat("Trades", N0.format(st.trades)), stat("Gebühren", eur(st.fees)), stat("Bester Tag", pct(st.best_day)))),
     budgets: h("section.card", null, h("h2", null, "Rendite je Startbudget"), d.budgets.map((b) => { const w = Math.abs(b.ret) / maxB * span; return h("button.bbar" + (b.budget === state.budget ? ".on" : ""), { type: "button", onclick: () => { save("budget", b.budget); draw(); } }, h("span", null, kilo(b.budget)), h("span.track", null, h("i", { style: `width:${w}%;left:${b.ret >= 0 ? zero : zero - w}%;background:var(--${b.ret >= 0 ? "accent" : "down"});border-radius:${b.ret >= 0 ? "0 4px 4px 0" : "4px 0 0 4px"}` })), h("span.num", null, pct(b.ret))); })),
     about: h("section.card", null, h("h2", null, d.family), h("p.dim", { style: "margin-bottom:8px" }, d.desc), Object.entries(d.params).map(([k, v]) => h("div.line", null, h("div.grow.dim", null, d.labels[k]), h("b", null, option(k, v)))), h("div.line", null, h("div.grow.dim", null, "Entscheidet"), h("b", null, d.tf === "h" ? "stündlich" : "täglich"))),

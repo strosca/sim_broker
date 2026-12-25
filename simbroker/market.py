@@ -16,17 +16,25 @@ HOSTS = ["https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"]
 UA = "Mozilla/5.0 (compatible; sim-broker/1.0)"
 HOUR = 3600
 DELAY = 16 * 60  # Xetra-Kurse kommen rund 15 Minuten verzögert
+MIN_BARS = 50  # Mit weniger Stundenkerzen ist ein Wert nicht zu gebrauchen
 MAX_FINE_DAYS = 59  # und 5-Minuten-Kurse höchstens 60
 MAX_HOURLY_DAYS = 725  # Yahoo liefert Stundenkurse höchstens 730 Tage zurück
 
 
 FIGURES = ("PbRatio", "GrossProfit", "TotalAssets", "NetIncome", "StockholdersEquity", "TotalDebt", "OrdinarySharesNumber")
 REPORT = ("pb", "bps", "roe", "gpa", "debt")  # Kurs-Buchwert, Buchwert je Aktie in Euro, Eigenkapitalrendite, Bruttogewinn und Schulden je Bilanzsumme
+GONE = 14  # Kalendertage ohne Kurs, nach denen ein Wert als verschwunden gilt
+LIQUID = (30, 60)  # In so vielen Kalendertagen muss es so viele Stundenkerzen geben, sonst ist ein Wert zu selten gehandelt
+LIQUID_DAYS = 10  # dasselbe in Tagen mit Umsatz, für die Zeit vor den ersten Stundenkursen
+SHARE = 0.05  # Schätzung: Größter Kauf einer Aktie als Anteil am üblichen Tagesumsatz ihrer Börse
+JUMP = 0.1  # Ab dieser Abweichung zwischen Tages- und Stundenkurs stimmt eine der beiden Reihen nicht
 REPORT_LAG = 120  # Tage vom Stichtag, bis ein Bot die Zahlen kennen darf. In der EU müssen Jahresberichte nach vier Monaten vorliegen
 # Bei diesen Werten hat Yahoo die Kennzahlen nur unter dem Kürzel der Heimatbörse
 HOME = {"7DZ.DE": "XOM", "ADB.DE": "ADBE", "LAR0.DE": "LRCX", "45C.DE": "CRWD", "MIGA.DE": "MSTR", "6RV.DE": "APP", "O9T.F": "ARM", "MDO.DE": "MCD",
         "NKE.DE": "NKE", "WDP.DE": "DIS", "SRB.DE": "SBUX", "BCO.DE": "BA", "Y5C.DE": "GEV", "ALD0.DE": "HON", "PFE.DE": "PFE", "4I1.DE": "PM",
-        "PHM7.DE": "MO", "FP3.DE": "NEE", "E7S.DE": "CEG", "22UA.DE": "BNTX", "BSP.DE": "BA.L"}
+        "PHM7.DE": "MO", "FP3.DE": "NEE", "E7S.DE": "CEG", "22UA.DE": "BNTX", "BSP.DE": "BA.L",
+        "CSA.DE": "ACN", "BRM.DE": "BMY", "CQD.DE": "CHTR", "CPA.DE": "CL", "CVS.DE": "CVS", "DAP.DE": "DHR", "KHNZ.DE": "KHC", "KTF.DE": "MDLZ", "2M6.DE": "MDT",
+        "MMM.DE": "MMM", "SWG.DE": "SCHW", "DYH.DE": "TGT", "UNP.DE": "UNP"}
 
 
 def local(ts):
@@ -119,7 +127,7 @@ class Yahoo:
         self.last = 0.0
 
     def chart(self, sym, interval, days):
-        """Liefert (Kerzen, Dividenden, Splits, letzter Kurs, Währung)."""
+        """Liefert (Kerzen, Dividenden, Splits, letzter Kurs, Währung, Name). Kerzen: (Zeit, Eröffnung, Hoch, Tief, Schluss, Stück)."""
         now = int(time.time())
         return self.get("/v8/finance/chart/", sym, parse_chart, {"interval": interval, "period1": now - days * 86400, "period2": now + 86400, "events": "div,splits"})
 
@@ -158,14 +166,13 @@ class Yahoo:
 def parse_chart(doc):
     res = doc["chart"]["result"][0]
     q = res["indicators"]["quote"][0]
-    adj = (res["indicators"].get("adjclose") or [{}])[0].get("adjclose")
-    bars = []
+    vol = q.get("volume") or [None] * len(q.get("close") or [])
+    bars = []  # Yahoos bereinigter Schlusskurs bleibt außen vor, er ist bei einzelnen Werten falsch
     for i, ts in enumerate(res.get("timestamp") or []):
         o, h, l, c = (q[k][i] for k in ("open", "high", "low", "close"))
         if None in (o, h, l, c) or min(o, h, l, c) <= 0:
             continue
-        a = adj[i] if adj and adj[i] else c
-        bars.append((ts, o, h, l, c, a / c))
+        bars.append((ts, o, h, l, c, vol[i]))
     ev = res.get("events") or {}
     divs = [(day_of(int(d["date"])), float(d["amount"])) for d in (ev.get("dividends") or {}).values()]
     splits = [(day_of(int(s["date"])), s["numerator"] / s["denominator"])
@@ -227,8 +234,7 @@ class Feed:
         if cur and cur != "EUR":
             raise Unusable(f"{sym}: notiert in {cur}, nicht in Euro")
         if days > 60:
-            recent = sum(b[0] > time.time() - 30 * 86400 for b in bars)
-            if recent < 60:  # rund ein Drittel der Handelsstunden
+            if len(bars) < MIN_BARS:
                 raise Unusable(f"{sym}: wird zu selten gehandelt")
         self.titles[sym] = title
         fresh = self._events(sym, divs, splits)
@@ -250,8 +256,8 @@ class Feed:
         bars, divs, splits, *_ = self.y.chart(sym, "1d", 5 * 365)
         with self.s.tx():
             self.s.q("DELETE FROM bars_d WHERE sym=?", (sym,))
-            self.s.many("INSERT OR REPLACE INTO bars_d VALUES(?,?,?,?,?)",
-                        [(sym, day_of(ts), h * f, l * f, c * f) for ts, o, h, l, c, f in bars])
+            self.s.many("INSERT OR REPLACE INTO bars_d VALUES(?,?,?,?,?,1,?)",
+                        [(sym, day_of(ts), h, l, c, v) for ts, o, h, l, c, v in bars])
             self.s.many("INSERT OR REPLACE INTO divs VALUES(?,?,?)", [(sym, d, a) for d, a in divs])
 
     def _split_fine(self, sym, fresh):
@@ -379,7 +385,7 @@ def _ffill(a):
 class Market:
     """Fertige Kerzen als Matrizen [Zeit, Wert]. Enthält nie eine laufende Kerze."""
 
-    def __init__(self, syms, kinds, ts, O, H, L, C, days, dH, dL, dC, divs=None, reports=None):
+    def __init__(self, syms, kinds, ts, O, H, L, C, days, dH, dL, dC, divs=None, reports=None, dU=None, turn=None, member=None):
         self.syms, self.kinds = list(syms), np.array(kinds)
         self.ts, self.days = np.asarray(ts, np.int64), np.asarray(days, np.int64)
         self.valid = ~np.isnan(C)
@@ -387,25 +393,49 @@ class Market:
         self.O = np.where(self.valid, O, self.C)
         self.H, self.L = np.where(self.valid, H, self.C), np.where(self.valid, L, self.C)
         self.dC, self.dH, self.dL = _ffill(dC), _ffill(dH), _ffill(dL)
+        self.dU = self.dC if dU is None else _ffill(dU)  # Tagesschluss, wie er an der Börse stand, ohne Abzug späterer Dividenden
+        self.turn = turn  # Umsatz je Tag in Euro
         self.bar_day = np.array([day_of(int(t)) for t in self.ts], np.int64)
+        self.seen = np.maximum.accumulate(np.where(self.valid, self.bar_day[:, None], 0), 0)  # Tag des letzten echten Kurses
         self.divs = divs or {}
         self.reports = reports or {}  # Spalte: [(Stichtag, *REPORT)] nach Zeit
         self.col = {s: i for i, s in enumerate(self.syms)}
         self.cache = {}
+        self.usable = self._liquid()
+        for sym, spans in (member or {}).items():
+            if sym in self.col:
+                self.usable[:, self.col[sym]] &= np.any([(self.days >= a) & (self.days < z) for a, z in spans], axis=0)
+
+    def _liquid(self):
+        """Je Tag und Wert: Wurde er in den letzten Wochen oft genug gehandelt? Nur mit dem Wissen dieses Tages."""
+        out = np.ones(self.dC.shape, bool)
+        if self.turn is not None:  # solange es noch keine Stundenkurse gibt, zählen Tage mit Umsatz
+            count = lambda x: np.vstack([np.zeros((1, len(self.syms))), np.cumsum(x, 0)])
+            lo, hi = np.searchsorted(self.days, self.days - LIQUID[0], "right"), np.arange(len(self.days)) + 1
+            told, sold = count(np.isfinite(self.turn)), count(np.nan_to_num(self.turn) > 0)  # ganz ohne Angaben zum Umsatz gilt ein Wert als handelbar
+            out = (told[hi] == 0) | (sold[hi] - sold[lo] >= LIQUID_DAYS)
+        if len(self.ts):
+            first = np.flatnonzero(np.append(True, self.bar_day[1:] != self.bar_day[:-1]))
+            n = np.vstack([np.zeros((1, len(self.syms))), np.cumsum(np.add.reduceat(self.valid.astype(int), first, axis=0), 0)])
+            upto = lambda d: n[np.searchsorted(self.bar_day[first], d, "right")]
+            known = self.days >= self.bar_day[0] + LIQUID[0]
+            out[known] = (upto(self.days) - upto(self.days - LIQUID[0]))[known] >= LIQUID[1]
+        return out
 
     @classmethod
-    def load(cls, store, info, now):
+    def load(cls, store, info, now, member=None):
+        """member: je Wert die Zeiträume, in denen Bots ihn kaufen dürfen. Ohne Eintrag gilt er immer als erlaubt."""
         rows, drows = {}, {}
         for sym in info:
             r = [x for x in store.q("SELECT ts,o,h,l,c FROM bars_h WHERE sym=? ORDER BY ts", (sym,))]
             while r and not bar_done(r[-1][0], now):
                 r.pop()
-            if len(r) < 50:
+            if len(r) < MIN_BARS:
                 continue
             a = np.array(r, float)
             rows[sym] = a[_plausible(a[:, 4])]
             drows[sym] = np.array([x for x in store.q(
-                "SELECT day,h,l,c FROM bars_d WHERE sym=? ORDER BY day", (sym,)) if day_done(x[0], now)], float).reshape(-1, 4)
+                "SELECT day,h,l,c,raw,vol FROM bars_d WHERE sym=? ORDER BY day", (sym,)) if day_done(x[0], now)], float).reshape(-1, 6)
         if not rows:
             return None
         syms = list(rows)
@@ -414,33 +444,54 @@ class Market:
         days = np.unique(np.concatenate([a[:, 0] for a in drows.values()] +
                                         [[d for d in np.unique(bar_day) if day_done(int(d), now)]])).astype(np.int64)
         O, H, L, C = (np.full((len(ts), len(syms)), np.nan) for _ in range(4))
-        dH, dL, dC = (np.full((len(days), len(syms)), np.nan) for _ in range(3))
+        dH, dL, dC, dU, turn = (np.full((len(days), len(syms)), np.nan) for _ in range(5))
+        paid, divs = {}, {}
+        for sym, d, amt in store.q("SELECT sym,day,amt FROM divs"):
+            if sym in rows:
+                paid.setdefault(sym, []).append((d, amt))
         for j, s in enumerate(syms):
             a = rows[s]
             i = np.searchsorted(ts, a[:, 0])
             O[i, j], H[i, j], L[i, j], C[i, j] = a[:, 1], a[:, 2], a[:, 3], a[:, 4]
-            # Tage ohne offizielle Tageskerze aus den Stundenkerzen bilden
             hd = bar_day[i]
-            for d in np.setdiff1d(np.unique(hd[-60:]), drows[s][:, 0]):
-                k = np.searchsorted(days, d)
-                if k < len(days) and days[k] == d:
-                    m = hd == d
-                    dH[k, j], dL[k, j], dC[k, j] = a[m, 2].max(), a[m, 3].min(), a[m, 4][-1]
-            if len(drows[s]):
-                i = np.searchsorted(days, drows[s][:, 0])
-                dH[i, j], dL[i, j], dC[i, j] = drows[s][:, 1], drows[s][:, 2], drows[s][:, 3]
+            k = np.flatnonzero(np.append(True, hd[1:] != hd[:-1]))
+            hourly = np.stack([hd[k], np.maximum.reduceat(a[:, 2], k), np.minimum.reduceat(a[:, 3], k), a[np.append(k[1:], len(a)) - 1, 4]], 1)
+            day, *cols, extra = daily_prices(hourly[np.isin(hourly[:, 0], days)], drows[s], paid.get(s, []))
+            if extra:
+                log.info("%s: Abspaltung gutgeschrieben %s", s, extra)
+            for x, y in zip((dH, dL, dC, dU, turn), cols):
+                x[np.searchsorted(days, day), j] = y
+            for d, amt in paid.get(s, []) + extra:
+                divs.setdefault(d, []).append((j, amt))
         col = {s: j for j, s in enumerate(syms)}
-        divs = {}
-        for sym, d, amt in store.q("SELECT sym,day,amt FROM divs"):
-            if sym in col:
-                divs.setdefault(d, []).append((col[sym], amt))
         reports = {}
         for sym, *r in store.q("SELECT * FROM reports ORDER BY sym, day"):
             if sym in col:
                 reports.setdefault(col[sym], []).append(r)
-        return cls(syms, [info[s][1] for s in syms], ts, O, H, L, C, days, dH, dL, dC, divs, reports)
+        return cls(syms, [info[s][1] for s in syms], ts, O, H, L, C, days, dH, dL, dC, divs, reports, dU, turn, member)
 
-    def pool(self, name):
+    def pool(self, name, tf="d"):
+        """Je Zeitpunkt und Wert: Darf ein Bot mit dieser Auswahl ihn gerade kaufen?"""
+        ok = self.usable
+        if tf == "h":  # im Lauf eines Tages zählt der Stand vom Vortag
+            ok = ok[np.maximum(np.searchsorted(self.days, self.bar_day) - 1, 0)]
+        return ok & self.group(name)
+
+    def cap(self, day):
+        """Größter sinnvoller Kauf je Wert in Euro an diesem Tag, gemessen am Umsatz der 20 Handelstage davor.
+
+        ETFs sind ausgenommen, bei ihnen stellen Händler unabhängig vom Umsatz Kurse.
+        """
+        out = np.full(len(self.syms), np.inf)
+        if self.turn is not None:
+            k = int(np.searchsorted(self.days, day))
+            x = self.turn[max(0, k - 20):k]
+            n = np.isfinite(x).sum(0)
+            stock = (self.kinds == "stock") & (n >= 5)
+            out[stock] = SHARE * np.nansum(x, 0)[stock] / n[stock]
+        return out
+
+    def group(self, name):
         if name == "aktien":
             return self.kinds == "stock"
         if name == "etf":
@@ -450,6 +501,60 @@ class Market:
         if name == "breit":
             return np.isin(self.kinds, ["etf", "more", "raw"]) | np.isin(self.syms, ["4GLD.DE"])
         return np.isin(self.kinds, ["stock", "etf"])
+
+
+def daily_prices(hourly, daily, divs):
+    """Tageskurse eines Werts prüfen und um Dividenden bereinigen. Zeile t nutzt nur Kurse bis einschließlich t.
+
+    hourly: [(Tag, Hoch, Tief, Schluss)] aus Stundenkerzen, daily: [(Tag, Hoch, Tief, Schluss, unbereinigt, Stück)] von Yahoo.
+    Gehandelt wird zu Stundenkursen, darum gelten sie als Maß. Weichen die Tageskurse plötzlich ab, gibt es zwei Fälle:
+    Sind sie selbst gesprungen, waren sie falsch, dann ersetzen die Stundenkurse sie. Ist der Stundenkurs gesprungen und der
+    Tageskurs nicht, hat Yahoo eine Abspaltung nur dort herausgerechnet. Bleibt das fünf Tage so, bekommt sie der Halter
+    zum Tag der Abspaltung gutgeschrieben.
+    Liefert (Tage, Hoch, Tief, Schluss, Schluss wie an der Börse, Umsatz in Euro, Gutschriften).
+    """
+    A = {int(x[0]): x for x in hourly}
+    D = {int(x[0]): x for x in daily if not (x[4] and x[5] == 0 and int(x[0]) in A)}  # ohne Umsatz ist es nur der Kurs von früher
+    both = [d for d in sorted(A) if d in D and D[d][4]][:5]
+    k = float(np.median([A[d][3] / D[d][3] for d in both])) if both else 1.0  # Maßstab der Tageskurse zu Beginn
+    out, extra, bad, run, last = [], [], False, [], None
+    for d in sorted(set(A) | set(D)):
+        a, x = A.get(d), D.get(d)
+        if x is not None and not x[4]:  # alter Bestand, schon bereinigt
+            out.append((d, *x[1:4], x[3], np.nan))
+            continue
+        scale = k
+        if a is None:
+            if bad:
+                continue  # Tageskurs in unbekanntem Maßstab
+            row = x[1:4]
+        elif x is None:
+            row = a[1:] / k / (run[-1][1] if run else 1)
+        else:
+            gap = a[3] / x[3] / k
+            if abs(np.log(gap)) < JUMP:
+                bad, run, row = False, [], x[1:4]
+            else:
+                if not bad and not run and (last is None or abs(np.log(x[3] / last[1])) > abs(np.log(a[3] / last[0]))):
+                    bad = True
+                if bad:
+                    row = a[1:] / k
+                else:
+                    run.append((d, gap, a[3] * (1 / gap - 1)))
+                    row, scale = x[1:4], k * gap
+                    recent = [r[1] for r in run[-5:]]
+                    if len(recent) == 5 and max(recent) / min(recent) < 1 + JUMP:
+                        extra.append((run[0][0], float(run[0][2])))
+                        k, run = k * float(np.median(recent)), []
+            last = (a[3], x[3])
+        out.append((d, *row, row[2] * scale, np.nan if x is None or not np.isfinite(x[5]) else x[5] * x[3] * scale))
+    T = np.array(out, float).reshape(-1, 6)
+    if not len(D) or all(x[4] for x in D.values()):
+        for d, amt in divs:
+            i = int(np.searchsorted(T[:, 0], d))
+            if 0 < i < len(T) and 0 < amt < T[i - 1, 4]:
+                T[:i, 1:4] *= 1 - amt / T[i - 1, 4]
+    return T[:, 0].astype(np.int64), *T[:, 1:].T, extra
 
 
 def _plausible(c):
