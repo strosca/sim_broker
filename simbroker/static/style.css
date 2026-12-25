@@ -232,6 +232,8 @@ summary{padding:13px 0;cursor:pointer}
 .narrow{max-width:760px}
 .heart{width:44px;height:44px;display:grid;place-items:center;color:var(--ink2);flex:none}
 .heart svg{width:23px;height:23px}.heart.on{color:var(--down)}.heart.on svg{fill:currentColor}
+.bell.on{color:var(--accent)}
+code{font-size:13px;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
 
 /* Erklärung und Sweetspot */
 .article{display:grid;gap:10px;max-width:620px}.article h3{margin-top:8px;font-size:15px;color:var(--ink)}
@@ -282,7 +284,7 @@ details.card{border:0}
   [data-design=neu] #top{height:calc(env(safe-area-inset-top) + 48px);padding-top:env(safe-area-inset-top)}
   [data-design=neu] #top>div{display:flex;align-items:center;gap:8px;height:48px;padding:0 18px}
   [data-design=neu] #title{font-size:20px;font-weight:700;letter-spacing:-.02em}
-  [data-design=neu] #slot{margin-left:auto}
+  [data-design=neu] #slot{margin-left:auto;display:flex}
   [data-design=neu] #back{width:44px;height:44px;margin-left:-14px;display:grid;place-items:center;color:var(--accent)}
   [data-design=neu] #back[hidden]{display:none}
   [data-design=neu] #back svg{width:24px;height:24px}

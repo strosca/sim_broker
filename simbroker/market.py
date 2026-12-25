@@ -56,6 +56,25 @@ def market_open(now):
     return d.weekday() < 5 and at(d.toordinal(), 9) <= now < at(d.toordinal(), 17, 35)
 
 
+def closed(day):
+    """Feiertage der Xetra. Andere Börsen in Europa haben an manchen davon offen."""
+    d = date.fromordinal(day)
+    a, b, c = d.year % 19, d.year // 100, d.year % 100  # Ostersonntag nach Gauß, Meeus und Jones
+    x = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    y = (32 + 2 * (b % 4) + 2 * (c // 4) - x - c % 4) % 7
+    z = x + y - 7 * ((a + 11 * x + 22 * y) // 451) + 114
+    easter = date(d.year, z // 31, z % 31 + 1).toordinal()
+    return d.weekday() > 4 or day - easter in (-2, 1) or (d.month, d.day) in ((1, 1), (5, 1), (12, 24), (12, 25), (12, 26), (12, 31))
+
+
+def next_bar(ts):
+    """Beginn der nächsten Stundenkerze nach der Kerze ts."""
+    while True:
+        ts += HOUR
+        if 9 <= local(ts).hour <= 17 and not closed(day_of(ts)):
+            return ts
+
+
 def last_done(now):
     """Zeitpunkt, zu dem zuletzt eine Stundenkerze fertig wurde."""
     base = int(now) - int(now) % HOUR

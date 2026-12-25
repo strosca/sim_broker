@@ -9,7 +9,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import push
 from .market import market_open
 from .strategies import FAMILIES
 from .universe import BUDGETS, REGION, UNIVERSE
@@ -132,17 +131,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def settings(self):
         s = self.svc
-        return {**s.cfg, "budgets": BUDGETS, "storage": s.storage(), "errors": s.feed.errors,
+        bots = {v.vid: v for v in s.variants()}
+        chosen = s.cfg["alerts"] + [[f, None] for f in s.cfg["favs"] if all(f != a for a, _ in s.cfg["alerts"])]
+        return {**s.cfg, "push_key": s.push.key, "push_devices": len(s.push.devices()),
+                "alerts": [{"vid": f, "budget": b, "name": bots[f].title(s.names()), "lev": bots[f].lev} for f, b in chosen if f in bots and bots[f].cat != "Vergleich"], "budgets": BUDGETS, "storage": s.storage(), "errors": s.feed.errors,
                 "universe": [{"sym": x, "name": n, "kind": k, "region": REGION[x], "title": s.feed.titles.get(x, "")} for x, n, k, _ in UNIVERSE],
                 "families": {k: {"name": f["name"], "desc": f["desc"], "params": {p: {"label": l, "rule": r} for p, (l, r) in f["params"].items()}}
                              for k, f in FAMILIES.items()},
-                "custom": [{"vid": v.vid, "name": v.title(s.names()), "lev": v.lev} for v in s.variants() if v.custom],
+                "custom": [{"vid": v.vid, "name": v.title(s.names()), "lev": v.lev} for v in bots.values() if v.custom],
                 "live_since": (s.store.get("cursor") or {}).get("ts"), "start": s.store.get("start")}
 
     def post(self):
         # Fremde Webseiten im Browser dürfen hier nichts auslösen
         origin = self.headers.get("Origin")
-        if self.headers.get("Content-Type", "").split(";")[0] != "application/json" or (origin and urlsplit(origin).netloc != self.headers.get("Host")):
+        # Hinter HTTPS steht ein Vermittler wie tailscale serve davor. X-Forwarded-Host kann eine fremde Seite nicht ohne Erlaubnis setzen.
+        hosts = (self.headers.get("Host"), self.headers.get("X-Forwarded-Host"))
+        if self.headers.get("Content-Type", "").split(";")[0] != "application/json" or (origin and urlsplit(origin).netloc not in hosts):
             self.close_connection = True
             return self.reply(403, {"error": "Abgelehnt"})
         n = int(self.headers.get("Content-Length") or 0)
@@ -161,12 +165,18 @@ class Handler(BaseHTTPRequestHandler):
             s.later(s.rebuild)
             s.say("signals", "Rechnet neu", 0)
         elif what == "push-test":
-            if not s.cfg["push_url"]:
-                raise ValueError("Erst eine ntfy-Adresse speichern")
-            try:
-                push.send(s.cfg["push_url"], "Sim-Broker", "Mitteilungen funktionieren.")
-            except OSError as e:
-                raise ValueError(f"Senden fehlgeschlagen: {e}")
+            failed = s.push.send([{"title": "Sim-Broker", "body": "Mitteilungen funktionieren."}])
+            if not failed:
+                raise ValueError("Noch kein Gerät angemeldet")
+            if all(failed):
+                raise ValueError(f"Senden fehlgeschlagen: {failed[0]}")
+        elif what == "push-device":
+            if d["on"]:
+                s.push.add(d["sub"])
+            else:
+                s.push.remove(str(d["endpoint"]))
+        elif what == "alert":
+            s.alert(str(d["vid"]), int(d["budget"]), bool(d["on"]))
         elif what == "storage":
             s.move(str(d.get("path", "")).strip())
             out["storage"] = s.storage()

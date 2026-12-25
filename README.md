@@ -50,6 +50,22 @@ Für eine externe Festplatte einmal den Ordner anlegen, danach den Pfad in den E
 sudo mkdir -p /mnt/hdd/sim-broker && sudo chown sim-broker /mnt/hdd/sim-broker
 ```
 
+## Mitteilungen aufs Handy
+
+Die Glocke auf der Seite eines Bots meldet dessen Käufe und Verkäufe mit Preis und Rendite, für das gerade gewählte Startbudget. Der Server schickt sie per Web Push direkt an den Dienst des Browsers (beim iPhone Apple), verschlüsselt und ohne weitere App (`simbroker/push.py`).
+
+Handys erlauben das nur über HTTPS. Mit Tailscale auf Server und Handy:
+
+```bash
+sudo bash https.sh
+```
+
+Die angezeigte Adresse in Safari öffnen, zum Home-Bildschirm hinzufügen, von dort öffnen und in den Einstellungen unter „Mitteilungen aufs Handy“ einschalten. Zum Empfangen muss das Handy nur im Internet sein, das VPN braucht erst das Antippen.
+
+Trades zur Eröffnung um 9 Uhr kommen pünktlich, mit dem letzten bekannten Kurs. Trades im Lauf des Tages kommen rund 20 Minuten nach der vollen Stunde mit dem echten Ausführungskurs: Yahoo hält Kurse 15 Minuten zurück, danach braucht der Abruf aller Werte etwa 3 Minuten. In der Historie der App steht ein Trade erst, wenn seine Stundenkerze fertig ist.
+
+## Zugriff
+
 Die Oberfläche hat kein Passwort und antwortet nur Geräten aus dem privaten Netz (auch Tailscale).
 
 ## Entwickeln

@@ -8,23 +8,25 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
-from . import push
 from . import explain, ideas, labs, risk
 from .about import About
 from .company import ABOUT
 from .fine import SPAN, Grid
 from .engine import Book, Exchange, plan, replay
-from .market import REPORT_LAG, DELAY, HOUR, Feed, Market, Refused, at, bar_done, day_of, last_done, local, market_open
+from .push import Push
+from .market import REPORT_LAG, DELAY, HOUR, Feed, Market, Refused, at, bar_done, day_of, last_done, local, market_open, next_bar
 from .store import Store, pack, unpack
 from .strategies import Signal, Variant, compute, defaults, figures, marks
 from .universe import BENCHMARK, BUDGETS, UNIVERSE
 
 log = logging.getLogger("service")
-SETTINGS = {"months": 12, "fee": 1.0, "spread": 1.0, "rate": 6.0, "leverage": False,
-            "push_on": False, "push_url": "", "push_budget": 10000, "extra": [], "off": [], "favs": []}
+SETTINGS = {"months": 12, "fee": 1.0, "spread": 1.0, "rate": 6.0, "extra": [], "off": [], "favs": [],
+            "alerts": []}  # Bots mit Mitteilung als [Kennung, Startbudget]
+MAX_ALERTS, MAX_LINES = 20, 6
 POLL = 900
 B = len(BUDGETS)
 BENCH = Variant("hold", {"wert": BENCHMARK}).vid
@@ -76,9 +78,11 @@ class Service:
             # Platte nicht eingehängt: niemals still eine leere Datenbank anlegen
             raise Unavailable(f"Speicherort {d} ist nicht erreichbar. Ist die Festplatte eingehängt?")
         self.store = Store(str(d / DB))
-        self.cfg = {**SETTINGS, **self.store.get("settings", {})}
+        saved = self.store.get("settings", {})
+        self.cfg = {k: saved.get(k, v) for k, v in SETTINGS.items()}
         self.feed = Feed(self.store, self.client)
         self.about = About(self.store)
+        self.push = Push(self.store)
 
     def move(self, target):
         """Datenbank umziehen: kopieren, prüfen, umschalten, erst dann das Original löschen."""
@@ -178,6 +182,7 @@ class Service:
                 while self.jobs:
                     self.jobs.pop(0)()
                     first = first or self.m is None
+                self.announce(now)
                 due_bar, polled = now >= self.next_done(last_poll), False
                 # Fehlen noch Jahresberichte, auch bei geschlossener Börse weitermachen statt bis zum nächsten Handelstag zu warten
                 late = now - last_poll >= 600 and not self.reports_ready()
@@ -268,6 +273,7 @@ class Service:
             t > cursor["ts"] and bar_done(t, now) for t, in self.store.q("SELECT DISTINCT ts FROM bars_h WHERE ts>?", (cursor["ts"],)))
         if fresh:
             self.step(now, loud)
+        self.announce(now, True)
         self.say("ok", "Aktuell", 100)
 
     def refine(self, now):
@@ -313,7 +319,7 @@ class Service:
         saved = dict(self.store.q("SELECT vid, blob FROM state")) if cur else {}
         old = [v for v in vs if v.vid in saved]
         new = [v for v in vs if v.vid not in saved]
-        rows, trades, parts = [], [], {}
+        rows, trades, parts, live = [], [], {}, []
         last_day = cur["day"] if cur else 0
         cfg = (self.cfg["fee"], self.cfg["rate"] / 100)
 
@@ -322,7 +328,8 @@ class Service:
             ex = Exchange(m, old, sig, book, spread, *cfg)
             ts, eqs, last_day = replay(m, ex, int(np.searchsorted(m.ts, cur["ts"], "right")), cur["day"])
             rows += [(v.vid, t, e[i].astype(np.float32).tobytes()) for t, e in zip(ts, eqs) for i, v in enumerate(old)]
-            trades += ex.trades
+            live = ex.trades
+            trades += live
             parts.update({v.vid: book.part(i) for i, v in enumerate(old)})
         if new:
             book = Book(len(new), B, len(m.syms), BUDGETS)
@@ -352,13 +359,11 @@ class Service:
             m.firms = {k: x[-1] for part in (figures(m, "d"), marks(m, "d")) for k, x in part.items()} if m.reports else {}
         m.cache = {}
         sig = {k: Signal(None, None, s.power, s.note) for k, s in sig.items()}
-        before = self.leader_id() if cur and self.eq is not None else None
         with self.lock:
             self.m, self.vs, self.sig = m, vs, sig
             self.book = Book.join([parts[v.vid] for v in vs])
             self.load_equity()
-        if cur and old:
-            self.notify(before, rows)
+        self.notify(live, now)
 
     def revive(self, blob, m):
         """Gespeicherten Zustand auf die aktuelle Werteliste übertragen und Splits anwenden."""
@@ -552,10 +557,6 @@ class Service:
                          "profit_factor": num(sum(p for p in pnl if p > 0) / loss) if loss > 0 else None,
                          "positions": len(held), "top": max((x["weight"] for x in held), default=0)}}
 
-    def leader_id(self):
-        r = self.ranking(self.cfg["push_budget"], lev=self.cfg["leverage"])
-        return r[0]["vid"] if r else None
-
     # ------------------------------------------------------------ Einblick in einen Bot
     def index(self, vid):
         for i, v in enumerate(self.vs):
@@ -597,7 +598,7 @@ class Service:
         rank = next(x for x in field if x["vid"] == vid)
         sells, look = bk.sells[i, b], self.insight(i, b)
         return {"vid": vid, "name": v.title(self.names()), "family": v.f["name"], "fkey": v.family, "cat": v.cat, "desc": v.f["desc"], "lev": v.lev,
-                "fav": vid in self.cfg["favs"], "custom": v.custom, "tf": v.tf, "params": v.p, "labels": {k: x[0] for k, x in v.f["params"].items()},
+                "fav": vid in self.cfg["favs"], "alert": [vid, budget] in self.cfg["alerts"], "custom": v.custom, "tf": v.tf, "params": v.p, "labels": {k: x[0] for k, x in v.f["params"].items()},
                 "budget": budget, "paused": bool(bk.paused[i, b]), "live_from": int(bk.start[i, b]), "rank": rank, "field": len(field),
                 "ts": t.tolist(), "eq": [round(float(x), 2) for x in np.append(E, now[i, b])],
                 "bench": [round(float(x), 2) for x in np.append(self.eq[bench, b], now[bench, b])] if bench is not None and v.vid != BENCH else None,
@@ -1094,6 +1095,8 @@ class Service:
             with self.store.tx():
                 for t in ("custom", "state", "equity", "trades"):
                     self.store.q(f"DELETE FROM {t} WHERE vid=?", (vid,))
+            self.cfg = {**self.cfg, "alerts": [x for x in self.cfg["alerts"] if x[0] != vid]}
+            self.store.set("settings", self.cfg)
             keep = [i for i, v in enumerate(self.vs) if v.vid != vid]
             self.book = Book.join([self.book.part(i) for i in keep])
             self.vs = [self.vs[i] for i in keep]
@@ -1110,16 +1113,6 @@ class Service:
                 if not lo <= v <= hi:
                     raise ValueError(f"Wert außerhalb von {lo} bis {hi}")
                 c[k] = int(v) if k == "months" else v
-            elif k in ("leverage", "push_on"):
-                c[k] = bool(v)
-            elif k == "push_url":
-                if v and not push.valid(str(v)):
-                    raise ValueError("Die Adresse sieht so aus: https://ntfy.sh/mein-geheimer-name")
-                c[k] = str(v)
-            elif k == "push_budget":
-                if v not in BUDGETS:
-                    raise ValueError("Unbekanntes Budget")
-                c[k] = v
             elif k == "off":
                 known = {s for s, *_ in UNIVERSE}
                 c[k] = [s for s in v if s in known and s != BENCHMARK]
@@ -1133,29 +1126,131 @@ class Service:
                         raise ValueError(f"{sym} ist schon in der Liste")
                     ex.append({"sym": sym, "name": str(e.get("name") or sym)[:40], "kind": e["kind"] if e.get("kind") in ("stock", "etf", "safe", "raw", "more") else "stock"})
                 c[k] = ex
-        if c["push_on"] and not c["push_url"]:
-            raise ValueError("Für Mitteilungen fehlt noch die ntfy-Adresse")
         dirty = any(c[k] != self.cfg[k] for k in ("months", "fee", "spread", "rate", "off", "extra"))
         self.cfg = c
         self.store.set("settings", c)
         return dirty
 
     # ------------------------------------------------------------ Mitteilungen
-    def notify(self, before, rows):
-        if not (self.cfg["push_on"] and self.cfg["push_url"]):
-            return
+    def alert(self, vid, budget, on):
+        """Bot mit diesem Startbudget auswählen: seine Trades kommen dann aufs Handy."""
+        i = self.index(vid)
+        if budget not in BUDGETS:
+            raise ValueError("Unbekanntes Budget")
+        if on and self.vs[i].cat == "Vergleich":
+            raise ValueError("Vergleichswerte handeln nicht")
+        rest = [x for x in self.cfg["alerts"] if x != [vid, budget]]
+        if on and len(rest) >= MAX_ALERTS:
+            raise ValueError(f"Mehr als {MAX_ALERTS} Bots gehen nicht, sonst kommen zu viele Mitteilungen")
+        self.cfg = {**self.cfg, "alerts": rest + [[vid, budget]] if on else rest}
+        self.store.set("settings", self.cfg)
+
+    def messages(self, trades, now, early=False):
+        """Je ausgewähltem Bot eine Mitteilung über seine neuen Trades, mit Preis und Rendite."""
+        names, equity, out = self.names(), self.current(), []
+        for vid, budget in self.cfg["alerts"]:
+            b = BUDGETS.index(budget)
+            # War der Server lange aus, interessieren die nachgeholten Trades von vorgestern nicht mehr
+            mine = sorted((t for t in trades if t[:2] == (vid, b) and t[2] > now - 86400), key=lambda t: t[2])
+            if not mine:
+                continue
+            i, lines = self.index(vid), []
+            for _, _, _, sym, side, qty, px, fee, pnl, reason in mine[:MAX_LINES]:
+                price = f"{names.get(sym, sym)} {'zur Eröffnung, zuletzt' if early else 'zu'} {euro(px)}"
+                if side == "B":
+                    lines.append(f"Kauf {price}, für {'rund ' * early}{euro(qty * px)}")
+                else:
+                    cost = qty * px - fee - pnl  # Einstand samt Kaufgebühr
+                    what = "Zwangsverkauf" if reason == "knockout" else "Verkauf"
+                    lines.append(f"{what} {price}: {'rund ' * early}{percent(pnl / cost if cost > 0 else 0)} ({euro(pnl, True)})")
+            if len(mine) > MAX_LINES:
+                lines.append(f"und {len(mine) - MAX_LINES} weitere Trades")
+            lines.append(f"Bot gesamt {percent(equity[i, b] / budget - 1)}")
+            v = self.vs[i]
+            out.append({"title": v.title(names) + (f" {v.lev}×" if v.lev > 1 else "") + f" · {budget:,} €".replace(",", "."),
+                        "body": "\n".join(lines), "tag": f"{vid}-{budget}-{mine[-1][2]}", "vid": vid, "budget": budget})
+        return out
+
+    def announce(self, now, polled=False):
+        """Trades der ausgewählten Bots melden, sobald sie passieren, statt erst nach dem Ende der Stundenkerze.
+
+        Die Entscheidung steht schon fest, wenn die Kerze beginnt. Zur Eröffnung um 9 Uhr geht die Mitteilung
+        sofort raus, mit dem letzten Kurs. Im Lauf des Tages, sobald Yahoo den Eröffnungskurs der Kerze liefert.
+        """
         try:
-            vid, budget = self.leader_id(), self.cfg["push_budget"]
-            i, b = self.index(vid), BUDGETS.index(budget)
-            name, lines = self.vs[i].title(self.names()) + (f" {self.vs[i].lev}×" if self.vs[i].lev > 1 else ""), []
-            if before and before != vid:
-                lines.append(f"Neuer Spitzenreiter: {name}")
-            for o in self.insight(i, b)["orders"]:
-                lines.append(f"{'Kauft' if o['side'] == 'B' else 'Verkauft'} {o['name']} für {o['value']:,.0f} €".replace(",", "."))
-            if lines and rows:
-                push.send(self.cfg["push_url"], f"Platz 1: {name}", "\n".join(lines))
-        except Exception as e:
-            log.warning("Mitteilung fehlgeschlagen: %s", e)
+            if self.m is None or not self.cfg["alerts"]:
+                return
+            with self.lock:
+                start = next_bar(int(self.m.ts[-1]))
+                if 0 <= now - start < 600 and local(start).hour == 9:
+                    trades, early = self.upcoming(start), True
+                elif polled:
+                    trades, early = self.upcoming(None), False
+                else:
+                    return
+                told = {tuple(x) for x in self.store.get("announced", [])}
+                fresh = [t for t in trades if now - t[2] < 7200 and (t[0], t[1], t[3], t[4]) not in told]
+                if not fresh:
+                    return
+                messages = self.messages(fresh, now, early)
+                self.store.set("announced", sorted(told | {(t[0], t[1], t[3], t[4]) for t in fresh}))
+            self.push.later(messages)
+        except Exception:  # Eine Mitteilung darf den Handel nie aufhalten
+            log.exception("Mitteilung fehlgeschlagen")
+
+    def upcoming(self, start):
+        """Was die wartenden Aufträge der ausgewählten Bots ergeben, gerechnet mit der Börse selbst auf einer Kopie.
+
+        start: Beginn der Kerze, gerechnet mit den letzten Kursen. None nimmt die Eröffnungskurse der laufenden Kerze.
+        """
+        m, info, out = self.m, self.info(), []
+        for vid in dict.fromkeys(v for v, _ in self.cfg["alerts"]):
+            i = next((k for k, v in enumerate(self.vs) if v.vid == vid), None)
+            if i is None:
+                continue
+            px, valid, ts = self.prices(), np.isfinite(self.book.pend[i]).any(0), start
+            if start is None:
+                bars = {j: r[0] for j in np.flatnonzero(valid | (self.book.qty[i] > 0).any(0)) if (
+                    r := self.store.q("SELECT ts,o FROM bars_h WHERE sym=? AND ts>? ORDER BY ts LIMIT 1", (m.syms[j], int(m.ts[-1]))))}
+                if not bars:
+                    continue
+                ts, now_open = min(t for t, _ in bars.values()), np.zeros(len(px), bool)
+                for j, (t, o) in bars.items():
+                    if t == ts:
+                        px[j], now_open[j] = o, True
+                valid &= now_open
+            bar = SimpleNamespace(syms=m.syms, ts=[ts], O=px[None], valid=(valid & np.isfinite(px))[None])
+            spread = [info[s][2] * self.cfg["spread"] if start is None else 0 for s in m.syms]
+            ex = Exchange(bar, [self.vs[i]], self.sig, Book.join([self.book.part(i)]), spread, self.cfg["fee"], self.cfg["rate"] / 100)
+            ex._fill(0)
+            out += ex.trades
+        return out
+
+    def notify(self, trades, now):
+        """Nach dem Buchen nur noch melden, was nicht schon angekündigt war, zum Beispiel Zwangsverkäufe."""
+        try:
+            told = {tuple(x) for x in self.store.get("announced", [])}
+            done = {(t[0], t[1], t[3], t[4]) for t in trades}
+            row = {v.vid: i for i, v in enumerate(self.vs)}
+            # Angekündigtes, das noch auf einen Kurs wartet, nicht ein zweites Mal melden
+            wait = {x for x in told - done if x[0] in row and x[2] in self.m.col and np.isfinite(self.book.pend[row[x[0]], x[1], self.m.col[x[2]]])}
+            if told != wait:
+                self.store.set("announced", sorted(wait))
+            self.push.later(self.messages([t for t in trades if (t[0], t[1], t[3], t[4]) not in told], now))
+        except Exception:
+            log.exception("Mitteilung fehlgeschlagen")
+
+
+def german(text):
+    return text.translate(str.maketrans(",.-", ".,−"))
+
+
+def euro(x, sign=False):
+    return german(f"{x:{'+' if sign else ''},.2f} €")
+
+
+def percent(x):
+    return german(f"{x * 100:+,.1f} %")
 
 
 def num(x, digits=4):
