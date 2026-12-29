@@ -81,7 +81,6 @@ function chips(items, value, pick, flat) {
 const budgetChips = () => chips(BUDGETS.map((b) => [b, kilo(b)]), state.budget, (b) => { save("budget", b); draw(); });
 const toggle = (text, on, fn) => h("label.switch", null, h("input", { type: "checkbox", role: "switch", checked: on, onchange: (e) => fn(e.target.checked) }), text);
 const setLev = (v) => { state.lev = v; localStorage.hebel = v ? "1" : "0"; };
-const levToggle = () => toggle("Hebel", state.lev, (v) => { setLev(v); draw(); });
 const tag = (x) => x.lev > 1 && h("span.tag", { title: "Hebel" }, x.lev + "×");
 
 function move(x) {
@@ -354,7 +353,7 @@ async function pageHome() {
   if (calm()) return calmHome(d, L);
   const x = homeCards(d);
   return [
-    h("div.head", null, h("h1", null, "Übersicht"), homeTabs(), levToggle()),
+    h("div.head", null, h("h1", null, "Übersicht"), homeTabs()),
     h("div.bar-row", null, budgetChips()),
     h("section.hero", null,
       h("div", { style: "min-width:0" },
@@ -414,7 +413,7 @@ function recordCard(d) {
 async function pageIdeas() {
   const d = await load(`ideas?budget=${state.budget}&lev=${+state.lev}`), main = d.ideas.filter((x) => x.back !== "schmal"), rest = d.ideas.filter((x) => x.back === "schmal");
   const group = (key) => { const l = main.filter((x) => x.back === key); return l.length > 0 && [h("h2.sep", null, BACK[key]), l.map(ideaCard)]; };
-  const top = calm() ? [h("div.lead-top", null, homeTabs(), budgetPick())] : [h("div.head", null, h("h1", null, "Übersicht"), homeTabs(), levToggle()), h("div.bar-row", null, budgetChips())];
+  const top = calm() ? [h("div.lead-top", null, homeTabs(), budgetPick())] : [h("div.head", null, h("h1", null, "Übersicht"), homeTabs()), h("div.bar-row", null, budgetChips())];
   return [...(calm() ? [] : top), h("div.stack.narrow", null, calm() && top,
     h("section.card", null, h("h2", null, "Darauf setzen die Top 10"),
       h("p", null, `Die zehn besten Bots nutzen ${many(d.kinds, "eigenständige Strategieart", "eigenständige Strategiearten")}${d.copies ? `, ${d.copies === 1 ? "einer macht" : d.copies + " machen"} nur andere nach` : ""}. Je mehr verschiedene Arten auf denselben Wert kommen, desto breiter der Rückhalt.`),
@@ -449,7 +448,7 @@ function methodCard(x, wait) {
 }
 async function pageLabs() {
   const d = await load(`labs?budget=${state.budget}&lev=${+state.lev}`), n = (l) => d.methods.filter((x) => x.level === l).length;
-  const top = calm() ? [h("div.lead-top", null, homeTabs(), budgetPick())] : [h("div.head", null, h("h1", null, "Übersicht"), homeTabs(), levToggle()), h("div.bar-row", null, budgetChips())];
+  const top = calm() ? [h("div.lead-top", null, homeTabs(), budgetPick())] : [h("div.head", null, h("h1", null, "Übersicht"), homeTabs()), h("div.bar-row", null, budgetChips())];
   const wait = d.loaded < d.stocks * 0.9 ? `Der Server lädt gerade die Jahresberichte, ${d.loaded} von ${d.stocks} sind da. Danach startet der Bot von selbst.` : "Die Jahresberichte sind da, der Bot rechnet gerade seinen Verlauf nach.";
   const group = (title, l) => [h("h2.sep", null, title), l.map((x) => methodCard(x, wait))], by = (...k) => d.methods.filter((x) => k.includes(x.level));
   return [...(calm() ? [] : top), h("div.stack.narrow", null, calm() && top,
@@ -509,7 +508,7 @@ async function pageCharts(sub) {
   const head = [
     h("div.head", null, h("h1", null, "Charts"), chips([["list", "Rangliste"], ["sweet", "Sweetspot"], ["matrix", "Budgets"]], sub || "list", (v) => visit(v === "list" ? "#/charts" : "#/charts/" + v), true)),
   ];
-  const filters = (...more) => h("div.bar-row", null, chips(PERIODS, state.period, (v) => { state.period = v; draw(); }, true), metricPick(), ...more, levToggle());
+  const filters = (...more) => h("div.bar-row", null, chips(PERIODS, state.period, (v) => { state.period = v; draw(); }, true), metricPick(), ...more);
   if (sub === "sweet") return [...head, await sweetspot()];
   if (sub === "matrix") {
     const d = await load("matrix?" + q), show = (v) => (state.metric === "sharpe" ? N2.format(v) : pct(v));
@@ -1077,7 +1076,7 @@ function frame(v) {
   document.querySelectorAll("#nav a").forEach((a) => { const on = a.dataset.page === v.tab; a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
   $("#title").textContent = v.title;
   $("#back").hidden = !(v.page in PARENT);
-  $("#slot").replaceChildren(...(v.slot || (["", "ideen", "labs", "charts"].includes(v.page) ? [levToggle()] : [])));
+  $("#slot").replaceChildren(...(v.slot || []));
 }
 function show(v) {
   if (view) Object.assign(view, { y: scrollY, filters: filters(), turn: view.turn + 1, loading: false,
